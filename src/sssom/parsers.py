@@ -41,7 +41,7 @@ from curies.dataframe import (
 from linkml_runtime.loaders.json_loader import JSONLoader
 from pandas.errors import EmptyDataError
 from rdflib import Graph
-from sssom_schema import EntityTypeEnum, Mapping, MappingSet
+from sssom_schema import EntityTypeEnum, Mapping, MappingSet, NonRelativeURI
 from typing_extensions import Literal, TypeAlias
 
 from sssom.constants import (
@@ -520,9 +520,19 @@ def _address_multivalued_slot(k: str, v: str) -> Union[str, List[str]]:
         return v
 
 
+class InvalidMappingSetIDError(ValueError):
+    """Raised when the schema cannot coerce a mapping set identifier."""
+
+
 def _init_mapping_set(meta: Optional[MetadataType]) -> MappingSet:
     _metadata = dict(ChainMap(meta or {}, get_default_metadata()))
-    mapping_set = MappingSet(mapping_set_id=_metadata[MAPPING_SET_ID], license=_metadata[LICENSE])
+    try:
+        mapping_set_id = NonRelativeURI(_metadata[MAPPING_SET_ID])
+    except ValueError as e:
+        raise InvalidMappingSetIDError(
+            f"{_metadata[MAPPING_SET_ID]!r} is not a valid URI in /{MAPPING_SET_ID}"
+        ) from e
+    mapping_set = MappingSet(mapping_set_id=mapping_set_id, license=_metadata[LICENSE])
     _set_metadata_in_mapping_set(mapping_set=mapping_set, metadata=meta)
     return mapping_set
 
