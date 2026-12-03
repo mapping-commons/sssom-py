@@ -591,6 +591,25 @@ class TestParseExplicit(unittest.TestCase):
         msdf = parse_sssom_table(stream2, strict=False)
         self.assertEqual(2, len(msdf.df))
 
+    def test_from_sssom_dataframe_preserves_row_order_on_request(self) -> None:
+        df = pd.DataFrame(
+            {
+                "similarity_score": [0.95, 0.82, 0.71],
+                OBJECT_ID: ["ex:object", "ex:object", "ex:other"],
+                SUBJECT_ID: ["ex:z", "ex:a", "ex:a"],
+                PREDICATE_ID: ["skos:exactMatch"] * 3,
+            },
+            index=[15, 3, 9],
+        )
+        converter = Converter.from_prefix_map({"ex": "https://example.org/"})
+        ordered = from_sssom_dataframe(df, converter, sort_rows=False).df
+        canonical = from_sssom_dataframe(df, converter).df
+
+        self.assertEqual(df[SUBJECT_ID].tolist(), ordered[SUBJECT_ID].tolist())
+        self.assertEqual(df["similarity_score"].tolist(), ordered["similarity_score"].tolist())
+        self.assertEqual(["ex:a", "ex:a", "ex:z"], canonical[SUBJECT_ID].tolist())
+        self.assertEqual(canonical.columns.tolist(), ordered.columns.tolist())
+
     def test_check_irregular_metadata(self) -> None:
         """Test if irregular metadata check works according to https://w3id.org/sssom/spec."""
         meta_fail_because_undeclared_extension = {
