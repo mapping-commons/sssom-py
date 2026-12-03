@@ -592,6 +592,7 @@ class TestParseExplicit(unittest.TestCase):
         self.assertEqual(2, len(msdf.df))
 
     def test_from_sssom_dataframe_preserves_row_order_on_request(self) -> None:
+        """Preserve requested row order while retaining canonical column order."""
         df = pd.DataFrame(
             {
                 "similarity_score": [0.95, 0.82, 0.71],
