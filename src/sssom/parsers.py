@@ -1231,8 +1231,9 @@ def _add_valid_mapping_to_list(
 ) -> None:
     """Validate the mapping and append to the list if valid.
 
-    Parameters: - mdict (dict): A dictionary containing the mapping metadata. - mlist (list): The
-    list to which the valid mapping should be appended.
+    :param mdict: A dictionary containing the mapping metadata.
+    :param mlist: The list to which the valid mapping should be appended.
+    :param strict: Raise a ValueError when the mapping is malformed.
     """
     mapping = _ensure_valid_mapping_from_dict(mdict, strict=strict)
     if not mapping:

@@ -608,6 +608,20 @@ class TestParseExplicit(unittest.TestCase):
         valid_msdf = parse_sssom_table(io.StringIO(valid_content), strict=True)
         self.assertEqual(["ex:object"], valid_msdf.df[OBJECT_ID].tolist())
 
+    def test_from_sssom_dataframe_rejects_malformed_mapping_in_strict_mode(self) -> None:
+        df = pd.DataFrame(
+            {SUBJECT_ID: ["ex:subject"], PREDICATE_ID: ["skos:exactMatch"], OBJECT_ID: ["ex:one|ex:two"]}
+        )
+
+        with self.assertRaisesRegex(ValueError, "ex:one"):
+            from_sssom_dataframe(df, strict=True)
+
+    def test_strict_parsing_rejects_irregular_metadata(self) -> None:
+        stream = io.StringIO("subject_id\tpredicate_id\tobject_id\nex:1\tskos:exactMatch\tex:2\n")
+
+        with self.assertRaisesRegex(ValueError, "non-standard and undefined metadata"):
+            parse_sssom_table(stream, meta={"unknown_metadata": "value"}, strict=True)
+
     def test_check_irregular_metadata(self) -> None:
         """Test if irregular metadata check works according to https://w3id.org/sssom/spec."""
         meta_fail_because_undeclared_extension = {
