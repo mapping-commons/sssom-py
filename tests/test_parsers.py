@@ -592,6 +592,7 @@ class TestParseExplicit(unittest.TestCase):
         self.assertEqual(2, len(msdf.df))
 
     def test_strict_parsing_rejects_malformed_mapping(self) -> None:
+        """Reject malformed mappings in strict mode while retaining permissive parsing."""
         content = (
             "subject_id\tpredicate_id\tobject_id\n"
             "ex:subject\tskos:exactMatch\tex:object\n"
@@ -609,14 +610,20 @@ class TestParseExplicit(unittest.TestCase):
         self.assertEqual(["ex:object"], valid_msdf.df[OBJECT_ID].tolist())
 
     def test_from_sssom_dataframe_rejects_malformed_mapping_in_strict_mode(self) -> None:
+        """Reject malformed dataframe mappings when strict mode is requested."""
         df = pd.DataFrame(
-            {SUBJECT_ID: ["ex:subject"], PREDICATE_ID: ["skos:exactMatch"], OBJECT_ID: ["ex:one|ex:two"]}
+            {
+                SUBJECT_ID: ["ex:subject"],
+                PREDICATE_ID: ["skos:exactMatch"],
+                OBJECT_ID: ["ex:one|ex:two"],
+            }
         )
 
         with self.assertRaisesRegex(ValueError, "ex:one"):
             from_sssom_dataframe(df, strict=True)
 
     def test_strict_parsing_rejects_irregular_metadata(self) -> None:
+        """Reject undefined metadata when strict mode is requested."""
         stream = io.StringIO("subject_id\tpredicate_id\tobject_id\nex:1\tskos:exactMatch\tex:2\n")
 
         with self.assertRaisesRegex(ValueError, "non-standard and undefined metadata"):
