@@ -526,12 +526,13 @@ class InvalidMappingSetIDError(ValueError):
 
 def _init_mapping_set(meta: Optional[MetadataType]) -> MappingSet:
     _metadata = dict(ChainMap(meta or {}, get_default_metadata()))
+    value = _metadata[MAPPING_SET_ID]
+    if value is None or value == "":
+        raise InvalidMappingSetIDError(f"A mapping set URI is required in /{MAPPING_SET_ID}")
     try:
-        mapping_set_id = NonRelativeURI(_metadata[MAPPING_SET_ID])
+        mapping_set_id = NonRelativeURI(value)
     except ValueError as e:
-        raise InvalidMappingSetIDError(
-            f"{_metadata[MAPPING_SET_ID]!r} is not a valid URI in /{MAPPING_SET_ID}"
-        ) from e
+        raise InvalidMappingSetIDError(f"{value!r} is not a valid URI in /{MAPPING_SET_ID}") from e
     mapping_set = MappingSet(mapping_set_id=mapping_set_id, license=_metadata[LICENSE])
     _set_metadata_in_mapping_set(mapping_set=mapping_set, metadata=meta)
     return mapping_set
