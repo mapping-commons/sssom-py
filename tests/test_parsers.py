@@ -591,6 +591,44 @@ class TestParseExplicit(unittest.TestCase):
         msdf = parse_sssom_table(stream2, strict=False)
         self.assertEqual(2, len(msdf.df))
 
+    def test_strict_parsing_rejects_malformed_mapping(self) -> None:
+        """Reject malformed mappings in strict mode while retaining permissive parsing."""
+        content = (
+            "subject_id\tpredicate_id\tobject_id\n"
+            "ex:subject\tskos:exactMatch\tex:object\n"
+            "ex:subject\tskos:exactMatch\tex:one|ex:two\n"
+        )
+
+        with self.assertRaisesRegex(ValueError, "ex:one"):
+            parse_sssom_table(io.StringIO(content), strict=True)
+
+        msdf = parse_sssom_table(io.StringIO(content))
+        self.assertEqual(["ex:object"], msdf.df[OBJECT_ID].tolist())
+
+        valid_content = content.removesuffix("ex:subject\tskos:exactMatch\tex:one|ex:two\n")
+        valid_msdf = parse_sssom_table(io.StringIO(valid_content), strict=True)
+        self.assertEqual(["ex:object"], valid_msdf.df[OBJECT_ID].tolist())
+
+    def test_from_sssom_dataframe_rejects_malformed_mapping_in_strict_mode(self) -> None:
+        """Reject malformed dataframe mappings when strict mode is requested."""
+        df = pd.DataFrame(
+            {
+                SUBJECT_ID: ["ex:subject"],
+                PREDICATE_ID: ["skos:exactMatch"],
+                OBJECT_ID: ["ex:one|ex:two"],
+            }
+        )
+
+        with self.assertRaisesRegex(ValueError, "ex:one"):
+            from_sssom_dataframe(df, strict=True)
+
+    def test_strict_parsing_rejects_irregular_metadata(self) -> None:
+        """Reject undefined metadata when strict mode is requested."""
+        stream = io.StringIO("subject_id\tpredicate_id\tobject_id\nex:1\tskos:exactMatch\tex:2\n")
+
+        with self.assertRaisesRegex(ValueError, "non-standard and undefined metadata"):
+            parse_sssom_table(stream, meta={"unknown_metadata": "value"}, strict=True)
+
     def test_check_irregular_metadata(self) -> None:
         """Test if irregular metadata check works according to https://w3id.org/sssom/spec."""
         meta_fail_because_undeclared_extension = {

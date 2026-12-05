@@ -316,7 +316,7 @@ def parse_sssom_table(
         and IRIs appearing in the SSSOM TSV
     :param meta: Additional document-level metadata for the SSSOM TSV document that is not contained
         within the document itself. For example, this may come from a companion SSSOM YAML file.
-    :param strict: If true, will fail parsing for undefined prefixes, CURIEs, or IRIs
+    :param strict: If true, fail on redefined built-in prefixes, undefined metadata, or malformed mappings.
     :param sep: The seperator. If not given, inferred from file name
     :param propagate: If true, propagate all condensed slots.
     :param kwargs: Additional keyword arguments (unhandled)
@@ -331,7 +331,7 @@ def parse_sssom_table(
         meta = {}
 
     is_valid_built_in_prefixes = _check_redefined_builtin_prefixes(sssom_metadata, meta, prefix_map)
-    is_valid_metadata = _is_irregular_metadata([sssom_metadata, meta])
+    is_valid_metadata = not _is_irregular_metadata([sssom_metadata, meta])
 
     if strict:
         _fail_in_strict_parsing_mode(is_valid_built_in_prefixes, is_valid_metadata)
@@ -365,7 +365,7 @@ def parse_sssom_table(
     if propagate:
         propagate_condensed_slots(df, combine_meta)
 
-    msdf = from_sssom_dataframe(df, prefix_map=converter, meta=combine_meta)
+    msdf = from_sssom_dataframe(df, prefix_map=converter, meta=combine_meta, strict=strict)
     return msdf
 
 
@@ -583,12 +583,15 @@ def from_sssom_dataframe(
     df: pd.DataFrame,
     prefix_map: ConverterHint = None,
     meta: Optional[MetadataType] = None,
+    *,
+    strict: bool = False,
 ) -> MappingSetDataFrame:
     """Convert a dataframe to a MappingSetDataFrame.
 
     :param df: A mappings dataframe
     :param prefix_map: A prefix map
     :param meta: A metadata dictionary
+    :param strict: Raise a ValueError when a mapping is malformed.
 
     :returns: MappingSetDataFrame
     """
@@ -599,7 +602,7 @@ def from_sssom_dataframe(
     if CONFIDENCE in df.columns:
         df.replace({CONFIDENCE: r"^\s*$"}, np.nan, regex=True, inplace=True)
 
-    mapping_set = _get_mapping_set_from_df(df=df, meta=meta)
+    mapping_set = _get_mapping_set_from_df(df=df, meta=meta, strict=strict)
     doc = MappingSetDocument(mapping_set=mapping_set, converter=converter)
     return to_mapping_set_dataframe(doc)
 
@@ -979,7 +982,9 @@ def to_mapping_set_document(msdf: MappingSetDataFrame) -> MappingSetDocument:
     return MappingSetDocument(mapping_set=ms, converter=msdf.converter)
 
 
-def _get_mapping_set_from_df(df: pd.DataFrame, meta: Optional[MetadataType] = None) -> MappingSet:
+def _get_mapping_set_from_df(
+    df: pd.DataFrame, meta: Optional[MetadataType] = None, *, strict: bool = False
+) -> MappingSet:
     mapping_set = _init_mapping_set(meta)
     bad_attrs: Counter[str] = Counter()
 
@@ -987,7 +992,7 @@ def _get_mapping_set_from_df(df: pd.DataFrame, meta: Optional[MetadataType] = No
 
     df.apply(  # type: ignore
         lambda row: _add_valid_mapping_to_list(
-            _get_mapping_dict(row, bad_attrs, mapping_slots), mapping_set.mappings
+            _get_mapping_dict(row, bad_attrs, mapping_slots), mapping_set.mappings, strict=strict
         ),
         axis=1,
     )
@@ -1185,10 +1190,13 @@ def _clean_list(item: str | Iterable[str]) -> list[str]:
     return [item] if isinstance(item, str) else list(item)
 
 
-def _ensure_valid_mapping_from_dict(mdict: Dict[str, Any]) -> Optional[Mapping]:
+def _ensure_valid_mapping_from_dict(
+    mdict: Dict[str, Any], *, strict: bool = False
+) -> Optional[Mapping]:
     """Return a valid mapping object if it can be constructed, else None.
 
     :param mdict: A dictionary containing the mapping metadata.
+    :param strict: Raise a ValueError when the mapping is malformed.
 
     :returns: A valid Mapping object, or None.
     """
@@ -1207,6 +1215,8 @@ def _ensure_valid_mapping_from_dict(mdict: Dict[str, Any]) -> Optional[Mapping]:
         elif m.object_id is None:
             raise ValueError("Missing object_id")
     except ValueError as e:
+        if strict:
+            raise ValueError(f"Malformed SSSOM mapping ({mdict}): {e}") from e
         logging.warning(
             f"One mapping in the mapping set is not well-formed, "
             f"and therfore not included in the mapping set ({mdict}). Error: {e}"
@@ -1216,13 +1226,16 @@ def _ensure_valid_mapping_from_dict(mdict: Dict[str, Any]) -> Optional[Mapping]:
         return m
 
 
-def _add_valid_mapping_to_list(mdict: Dict[str, Any], mlist: List[Mapping]) -> None:
+def _add_valid_mapping_to_list(
+    mdict: Dict[str, Any], mlist: List[Mapping], *, strict: bool = False
+) -> None:
     """Validate the mapping and append to the list if valid.
 
-    Parameters: - mdict (dict): A dictionary containing the mapping metadata. - mlist (list): The
-    list to which the valid mapping should be appended.
+    :param mdict: A dictionary containing the mapping metadata.
+    :param mlist: The list to which the valid mapping should be appended.
+    :param strict: Raise a ValueError when the mapping is malformed.
     """
-    mapping = _ensure_valid_mapping_from_dict(mdict)
+    mapping = _ensure_valid_mapping_from_dict(mdict, strict=strict)
     if not mapping:
         return None
     mlist.append(mapping)
