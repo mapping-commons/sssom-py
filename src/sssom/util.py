@@ -113,6 +113,11 @@ class MappingSetDataFrame:
     df: pd.DataFrame
     converter: Converter = field(default_factory=get_converter)
     metadata: MetadataType = field(default_factory=get_default_metadata)
+    #: Problems the parser worked around when building this set from a table, such as a
+    #: mapping without a justification or a mapping that was dropped because it is not
+    #: well-formed. Validation reports them. Only the parser sets them, so a set modified
+    #: or built in any other way has none.
+    parse_problems: List[str] = field(default_factory=list, compare=False, repr=False)
 
     @property
     def prefix_map(self) -> Mapping[str, str]:

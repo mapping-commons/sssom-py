@@ -1,6 +1,8 @@
 """Test for sorting MappingSetDataFrame columns."""
 
+import io
 import unittest
+from typing import Any, List
 
 from jsonschema import ValidationError
 from linkml.validator.report import Severity, ValidationReport, ValidationResult
@@ -11,6 +13,7 @@ from sssom.constants import (
     SchemaValidationType,
 )
 from sssom.parsers import parse_sssom_table
+from sssom.util import MappingSetDataFrame
 from sssom.validators import (
     SSSOMValidationError,
     format_validation_results,
@@ -200,6 +203,85 @@ class TestValidate(unittest.TestCase):
         """Test that the returned reports keep every result, including repeated ones."""
         rv = validate(self.bad_msdf1, self.validation_types, fail_on_error=False)
         self.assertEqual(22, len(rv[SchemaValidationType.JsonSchema].results))
+
+
+_HEADER = """\
+#curie_map:
+#  COMENT: https://example.com/entities/
+#  ORGENT: https://example.org/entities/
+#mapping_set_id: https://example.org/parse_problems
+#license: https://creativecommons.org/licenses/by/4.0/
+"""
+
+
+def _parse(table: str, **kwargs: Any) -> MappingSetDataFrame:
+    return parse_sssom_table(io.StringIO(_HEADER + table), sep="\t", **kwargs)
+
+
+class TestParseProblems(unittest.TestCase):
+    """Test that problems the parser works around are reported by validation."""
+
+    def _messages(self, msdf: MappingSetDataFrame) -> List[str]:
+        with self.assertRaises(SSSOMValidationError) as ctx:
+            validate(msdf, DEFAULT_VALIDATION_TYPES)
+        return [r.message for r in ctx.exception.results]
+
+    def test_empty_mapping_justification(self) -> None:
+        """Test that an empty mapping_justification cell is reported (#706)."""
+        msdf = _parse(
+            "subject_id\tpredicate_id\tobject_id\tmapping_justification\n"
+            "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\t\n"
+            "ORGENT:0002\tskos:closeMatch\tCOMENT:0012\tsemapv:ManualMappingCuration\n"
+        )
+        self.assertEqual(["Mapping in row 1 has no mapping_justification"], self._messages(msdf))
+
+    def test_missing_mapping_justification_column(self) -> None:
+        """Test that a missing mapping_justification column is reported once (#706)."""
+        msdf = _parse(
+            "subject_id\tpredicate_id\tobject_id\n"
+            "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\n"
+            "ORGENT:0002\tskos:closeMatch\tCOMENT:0012\n"
+        )
+        self.assertEqual(["The mapping_justification column is missing"], self._messages(msdf))
+
+    def test_dropped_mapping(self) -> None:
+        """Test that a dropped mapping is reported, and nothing else is (#707)."""
+        msdf = _parse(
+            "subject_id\tpredicate_id\tobject_id\tmapping_justification\n"
+            "ORGENT:0001\tskos:closeMatch\t\tsemapv:ManualMappingCuration\n"
+        )
+        self.assertEqual(
+            ["Mapping in row 1 is not well-formed and was dropped: Missing object_id"],
+            self._messages(msdf),
+        )
+
+    def test_lenient_parsing_keeps_defaulting(self) -> None:
+        """Test that non-strict parsing still fills in an unspecified justification."""
+        msdf = _parse(
+            "subject_id\tpredicate_id\tobject_id\n" "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\n"
+        )
+        self.assertEqual(["semapv:UnspecifiedMatching"], list(msdf.df["mapping_justification"]))
+
+    def test_strict_parsing_raises(self) -> None:
+        """Test that strict parsing fails on the problems it would otherwise work around."""
+        tables = [
+            "subject_id\tpredicate_id\tobject_id\n" "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\n",
+            "subject_id\tpredicate_id\tobject_id\tmapping_justification\n"
+            "ORGENT:0001\tskos:closeMatch\t\tsemapv:ManualMappingCuration\n",
+        ]
+        for table, message in zip(tables, ["mapping_justification", "Missing object_id"]):
+            with self.subTest(table=table), self.assertRaisesRegex(ValueError, message):
+                _parse(table, strict=True)
+
+    def test_strict_parsing_accepts_valid_set(self) -> None:
+        """Test that strict parsing accepts a well-formed set with standard metadata."""
+        msdf = parse_sssom_table(f"{data_dir}/basic.tsv", strict=True)
+        self.assertEqual([], msdf.parse_problems)
+
+    def test_valid_set_has_no_parse_problems(self) -> None:
+        """Test that a well-formed set records no parse problems."""
+        msdf = parse_sssom_table(f"{data_dir}/basic.tsv")
+        self.assertEqual([], msdf.parse_problems)
 
 
 class TestPrintLinkMLReport(unittest.TestCase):
