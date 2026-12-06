@@ -16,9 +16,10 @@ import yaml
 from curies import Converter
 from deprecation import deprecated
 from linkml.validator import ValidationReport
+from linkml.validator.report import Severity, ValidationResult
 from typing_extensions import TypeAlias
 
-from sssom.validators import validate
+from sssom.validators import SSSOMValidationError, validate
 
 from .constants import (
     CURIE_MAP,
@@ -31,7 +32,13 @@ from .constants import (
     get_default_metadata,
 )
 from .context import get_converter
-from .parsers import SplitMethod, get_parsing_function, parse_sssom_table, split_dataframe
+from .parsers import (
+    InvalidMappingSetIDError,
+    SplitMethod,
+    get_parsing_function,
+    parse_sssom_table,
+    split_dataframe,
+)
 from .util import MappingSetDataFrame, are_params_slots, augment_metadata, raise_for_bad_path
 from .writers import get_writer_function, write_table, write_tables
 
@@ -138,7 +145,13 @@ def validate_file(
     # Two things to check:
     # 1. All prefixes in the DataFrame are define in prefix_map
     # 2. All columns in the DataFrame abide by sssom-schema.
-    msdf = parse_sssom_table(file_path=input_path, propagate=propagate)
+    try:
+        msdf = parse_sssom_table(file_path=input_path, propagate=propagate)
+    except InvalidMappingSetIDError as e:
+        results = [ValidationResult(type="format", severity=Severity.ERROR, message=str(e))]
+        if fail_on_error:
+            raise SSSOMValidationError(results) from e
+        return {SchemaValidationType.JsonSchema: ValidationReport(results=results)}
     return validate(msdf=msdf, validation_types=validation_types, fail_on_error=fail_on_error)
 
 

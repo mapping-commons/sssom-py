@@ -105,6 +105,45 @@ class SSSOMCLITestSuite(unittest.TestCase):
         self.assertIn("Error: Your mapping set has 1 validation error:", result.output)
         self.assertIn("'not_a_uri' is not a 'uri' in /mapping_set_id", result.output)
 
+    def test_validate_reports_invalid_mapping_set_id_from_parser(self) -> None:
+        """Report invalid mapping set URIs in both validation formats."""
+        text = (data_dir / "basic.tsv").read_text()
+        for mapping_set_id in ("https://example.org/a b", "https://example.org/ä"):
+            for report_format in ("pretty", "raw"):
+                with self.subTest(mapping_set_id=mapping_set_id, report_format=report_format):
+                    bad_file = Path(test_out_dir) / "bad_mapping_set_id.tsv"
+                    bad_file.write_text(
+                        text.replace(
+                            "https://w3id.org/sssom/mapping/tests/data/basic.tsv",
+                            mapping_set_id,
+                        )
+                    )
+                    args = [bad_file.as_posix(), "--report-format", report_format]
+                    if report_format == "raw":
+                        with self.assertLogs(level="ERROR") as logs:
+                            result = CliRunner().invoke(validate, args)
+                        details = "\n".join(logs.output)
+                    else:
+                        result = CliRunner().invoke(validate, args)
+                        details = result.output
+                    self.assertEqual(1, result.exit_code)
+                    self.assertIsInstance(result.exception, SystemExit)
+                    self.assertIn(mapping_set_id, details)
+                    self.assertIn("/mapping_set_id", details)
+
+    def test_validate_requires_explicit_mapping_set_id(self) -> None:
+        """Preserve the required identifier check for explicit empty metadata."""
+        text = (data_dir / "basic.tsv").read_text()
+        bad_file = Path(test_out_dir) / "missing_mapping_set_id.tsv"
+        for value in ("null", "''"):
+            with self.subTest(value=value):
+                bad_file.write_text(
+                    text.replace("https://w3id.org/sssom/mapping/tests/data/basic.tsv", value)
+                )
+                result = CliRunner().invoke(validate, [bad_file.as_posix()])
+                self.assertIsInstance(result.exception, SystemExit)
+                self.assertIn("A mapping set URI is required in /mapping_set_id", result.output)
+
     def test_validate_lists_all_errors(self) -> None:
         """Test that the CLI lists every validation error, not only the first few."""
         lines = (data_dir / "basic.tsv").read_text().splitlines()
