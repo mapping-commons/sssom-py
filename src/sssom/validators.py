@@ -230,6 +230,12 @@ def _json_schema_report(msdf: MappingSetDataFrame) -> ValidationReport:
     # should still be accepted when reading a 1.0 set (#681)
     if str(msdf.metadata.get("sssom_version", "1.0")) == "1.0":
         report.results = [r for r in report.results if "is not a 'uri'" not in r.message]
+    # The parser fills in a missing justification and drops mappings that are not well-formed,
+    # so the schema never sees those problems; report what it recorded instead (#706, #707).
+    report.results.extend(
+        ValidationResult(type="parsing", severity=Severity.ERROR, message=problem)
+        for problem in msdf.parse_problems
+    )
     return report
 
 
