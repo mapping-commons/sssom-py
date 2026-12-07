@@ -169,8 +169,10 @@ class MappingSetDataFrame:
         return cls.from_mapping_set_document(doc)
 
     @classmethod
-    def from_mapping_set_document(cls, doc: MappingSetDocument) -> "MappingSetDataFrame":
-        """Instantiate from a mapping set document."""
+    def from_mapping_set_document(
+        cls, doc: MappingSetDocument, *, sort_rows: bool = True
+    ) -> "MappingSetDataFrame":
+        """Instantiate from a mapping set document, sorting rows unless disabled."""
         if doc.mapping_set.mappings is None:
             return cls(df=pd.DataFrame(), converter=doc.converter)
 
@@ -193,7 +195,7 @@ class MappingSetDataFrame:
         non_double_cols.replace(np.nan, "", inplace=True)
         df.update(non_double_cols)
 
-        df = sort_df_rows_columns(df)
+        df = sort_df_rows_columns(df, by_rows=sort_rows)
         return cls.with_converter(df=df, converter=doc.converter, metadata=meta)
 
     def to_mapping_set_document(self) -> "MappingSetDocument":

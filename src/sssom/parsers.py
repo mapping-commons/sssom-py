@@ -583,12 +583,15 @@ def from_sssom_dataframe(
     df: pd.DataFrame,
     prefix_map: ConverterHint = None,
     meta: Optional[MetadataType] = None,
+    *,
+    sort_rows: bool = True,
 ) -> MappingSetDataFrame:
     """Convert a dataframe to a MappingSetDataFrame.
 
     :param df: A mappings dataframe
     :param prefix_map: A prefix map
     :param meta: A metadata dictionary
+    :param sort_rows: Sort rows canonically. Set to False to keep the input row order.
 
     :returns: MappingSetDataFrame
     """
@@ -601,7 +604,7 @@ def from_sssom_dataframe(
 
     mapping_set = _get_mapping_set_from_df(df=df, meta=meta)
     doc = MappingSetDocument(mapping_set=mapping_set, converter=converter)
-    return to_mapping_set_dataframe(doc)
+    return MappingSetDataFrame.from_mapping_set_document(doc, sort_rows=sort_rows)
 
 
 def from_sssom_rdf(
