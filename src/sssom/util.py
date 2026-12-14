@@ -113,6 +113,14 @@ class MappingSetDataFrame:
     df: pd.DataFrame
     converter: Converter = field(default_factory=get_converter)
     metadata: MetadataType = field(default_factory=get_default_metadata)
+    #: Problems the parser worked around when building this set from a table, such as a
+    #: mapping without a justification or a mapping that was dropped because it is not
+    #: well-formed. The ``Parsing`` validation type reports them. They describe the table as
+    #: it was read and are not updated when the set changes afterwards: code that fixes
+    #: these problems in ``df`` should clear the list. A set built in any other way than
+    #: :func:`sssom.parsers.parse_sssom_table` or :func:`sssom.parsers.from_sssom_dataframe`
+    #: has none.
+    parse_problems: List[str] = field(default_factory=list, compare=False, repr=False)
 
     @property
     def prefix_map(self) -> Mapping[str, str]:
