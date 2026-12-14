@@ -999,7 +999,8 @@ def _get_mapping_set_from_df(
     :param meta: A metadata dictionary
     :param problems: If given, the problems worked around while building the mapping set are
         appended to it: mappings without a justification, and mappings dropped because they are
-        not well-formed. Rows are numbered from 1.
+        not well-formed. Data rows are numbered from 1, not counting the metadata block and
+        the header.
 
     :returns: A mapping set
     """
@@ -1017,14 +1018,14 @@ def _get_mapping_set_from_df(
     for row_number, (_, row) in enumerate(df.iterrows(), start=1):
         mdict = _get_mapping_dict(row, bad_attrs, mapping_slots)
         if problems is not None and has_justification_column and MAPPING_JUSTIFICATION not in mdict:
-            problems.append(f"Mapping in row {row_number} has no {MAPPING_JUSTIFICATION}")
+            problems.append(f"Mapping in data row {row_number} has no {MAPPING_JUSTIFICATION}")
         try:
             mapping_set.mappings.append(_mapping_from_dict(mdict))
         except ValueError as e:
             _warn_dropped_mapping(mdict, e)
             if problems is not None:
                 problems.append(
-                    f"Mapping in row {row_number} is not well-formed and was dropped: {e}"
+                    f"Mapping in data row {row_number} is not well-formed and was dropped: {e}"
                 )
 
     for k, v in bad_attrs.items():

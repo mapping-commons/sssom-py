@@ -233,7 +233,9 @@ class TestParseProblems(unittest.TestCase):
             "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\t\n"
             "ORGENT:0002\tskos:closeMatch\tCOMENT:0012\tsemapv:ManualMappingCuration\n"
         )
-        self.assertEqual(["Mapping in row 1 has no mapping_justification"], self._messages(msdf))
+        self.assertEqual(
+            ["Mapping in data row 1 has no mapping_justification"], self._messages(msdf)
+        )
 
     def test_missing_mapping_justification_column(self) -> None:
         """Test that a missing mapping_justification column is reported once (#706)."""
@@ -251,9 +253,30 @@ class TestParseProblems(unittest.TestCase):
             "ORGENT:0001\tskos:closeMatch\t\tsemapv:ManualMappingCuration\n"
         )
         self.assertEqual(
-            ["Mapping in row 1 is not well-formed and was dropped: Missing object_id"],
+            ["Mapping in data row 1 is not well-formed and was dropped: Missing object_id"],
             self._messages(msdf),
         )
+
+    def test_parse_problems_have_their_own_validation_type(self) -> None:
+        """Test that parse problems are reported under Parsing, and only there."""
+        msdf = _parse(
+            "subject_id\tpredicate_id\tobject_id\tmapping_justification\n"
+            "ORGENT:0001\tskos:closeMatch\t\tsemapv:ManualMappingCuration\n"
+        )
+        rv = validate(msdf, DEFAULT_VALIDATION_TYPES, fail_on_error=False)
+        self.assertEqual(1, len(rv[SchemaValidationType.Parsing].results))
+        for vt in DEFAULT_VALIDATION_TYPES:
+            if vt != SchemaValidationType.Parsing:
+                self.assertEqual([], rv[vt].results, vt)
+
+    def test_parse_problems_cleared_by_caller(self) -> None:
+        """Test that a caller who fixes the problems in the dataframe can clear them."""
+        msdf = _parse(
+            "subject_id\tpredicate_id\tobject_id\n" "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\n"
+        )
+        msdf.df["mapping_justification"] = "semapv:ManualMappingCuration"
+        msdf.parse_problems.clear()
+        validate(msdf, DEFAULT_VALIDATION_TYPES)
 
     def test_lenient_parsing_keeps_defaulting(self) -> None:
         """Test that non-strict parsing still fills in an unspecified justification."""
@@ -272,6 +295,17 @@ class TestParseProblems(unittest.TestCase):
         for table, message in zip(tables, ["mapping_justification", "Missing object_id"]):
             with self.subTest(table=table), self.assertRaisesRegex(ValueError, message):
                 _parse(table, strict=True)
+
+    def test_strict_parsing_rejects_non_standard_metadata(self) -> None:
+        """Test that strict parsing fails on an undeclared metadata key alone."""
+        table = (
+            "#ext_undeclared: value\n"
+            "subject_id\tpredicate_id\tobject_id\tmapping_justification\n"
+            "ORGENT:0001\tskos:closeMatch\tCOMENT:0011\tsemapv:ManualMappingCuration\n"
+        )
+        self.assertEqual([], _parse(table).parse_problems)
+        with self.assertRaisesRegex(ValueError, "non-standard"):
+            _parse(table, strict=True)
 
     def test_strict_parsing_accepts_valid_set(self) -> None:
         """Test that strict parsing accepts a well-formed set with standard metadata."""

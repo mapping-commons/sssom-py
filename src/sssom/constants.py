@@ -228,9 +228,12 @@ class SchemaValidationType(str, Enum):
     Sparql = "Sparql"
     PrefixMapCompleteness = "PrefixMapCompleteness"
     StrictCurieFormat = "StrictCurieFormat"
+    #: Problems the table parser worked around, see ``MappingSetDataFrame.parse_problems``
+    Parsing = "Parsing"
 
 
 DEFAULT_VALIDATION_TYPES: List[SchemaValidationType] = [
+    SchemaValidationType.Parsing,
     SchemaValidationType.JsonSchema,
     SchemaValidationType.PrefixMapCompleteness,
     SchemaValidationType.StrictCurieFormat,

@@ -230,13 +230,33 @@ def _json_schema_report(msdf: MappingSetDataFrame) -> ValidationReport:
     # should still be accepted when reading a 1.0 set (#681)
     if str(msdf.metadata.get("sssom_version", "1.0")) == "1.0":
         report.results = [r for r in report.results if "is not a 'uri'" not in r.message]
-    # The parser fills in a missing justification and drops mappings that are not well-formed,
-    # so the schema never sees those problems; report what it recorded instead (#706, #707).
-    report.results.extend(
-        ValidationResult(type="parsing", severity=Severity.ERROR, message=problem)
-        for problem in msdf.parse_problems
-    )
     return report
+
+
+def check_parse_problems(msdf: MappingSetDataFrame, fail_on_error: bool = True) -> ValidationReport:
+    """Check for problems the table parser worked around.
+
+    The parser fills in a missing justification and drops mappings that are not well-formed, so
+    the other validation types never see those problems (#706, #707).
+
+    :param msdf: MappingSetDataFrame
+    :param fail_on_error: if true, the function will throw an ValidationError exception when there
+        are errors
+
+    :raises ValidationError: If the parser recorded any problems.
+    """
+    report = _parse_problems_report(msdf)
+    print_linkml_report(report, fail_on_error)
+    return report
+
+
+def _parse_problems_report(msdf: MappingSetDataFrame) -> ValidationReport:
+    return ValidationReport(
+        results=[
+            ValidationResult(type="parsing", severity=Severity.ERROR, message=problem)
+            for problem in msdf.parse_problems
+        ]
+    )
 
 
 def validate_shacl(msdf: MappingSetDataFrame, fail_on_error: bool = True) -> ValidationReport:
@@ -377,6 +397,7 @@ VALIDATION_METHODS: Mapping[SchemaValidationType, Callable[..., ValidationReport
     SchemaValidationType.Sparql: validate_sparql,
     SchemaValidationType.PrefixMapCompleteness: check_all_prefixes_in_curie_map,
     SchemaValidationType.StrictCurieFormat: check_strict_curie_format,
+    SchemaValidationType.Parsing: check_parse_problems,
 }
 
 #: Functions that build the report of each validation type without logging or raising
@@ -388,4 +409,5 @@ _REPORT_METHODS: Mapping[
     SchemaValidationType.Sparql: _not_implemented_report,
     SchemaValidationType.PrefixMapCompleteness: _prefix_map_completeness_report,
     SchemaValidationType.StrictCurieFormat: _strict_curie_format_report,
+    SchemaValidationType.Parsing: _parse_problems_report,
 }
