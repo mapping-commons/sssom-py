@@ -272,6 +272,21 @@ These are only used by `EnumValueConverter.from_rdf`. Writing always
 uses the `meaning` IRI from the schema.
 """
 
+LEGACY_ENUM_IRIS: Dict[URIRef, str] = {
+    URIRef("http://www.w3.org/2002/07/owl#DataProperty"): (
+        "owl:DataProperty is not an OWL term. It is read as 'owl data property'"
+        " for backwards compatibility; use owl:DatatypeProperty instead"
+        " (see https://github.com/mapping-commons/sssom/issues/599)."
+    ),
+}
+"""IRIs that are accepted when reading enum values from RDF but should
+not be used, with the warning to emit when one of them is read.
+
+The warning is emitted regardless of whether the IRI is the `meaning`
+of the enum value in the installed schema or one of the
+`ENUM_IRI_ALIASES`.
+"""
+
 
 class EnumValueConverter(ValueConverter):
     """Converter for enum-typed slots.
@@ -285,8 +300,14 @@ class EnumValueConverter(ValueConverter):
     """
 
     allowed_values: Set[str]
-    values_by_uri: Dict[URIRef, str]
+    values_by_iri: Dict[URIRef, str]
     uris_by_value: Dict[str, URIRef]
+    legacy_iris_read: Set[URIRef]
+    """The `LEGACY_ENUM_IRIS` read by `from_rdf` since the last reset.
+
+    The converter does not log anything itself; the caller reports these
+    once per parsed document (see `MappingSetRDFConverter.msdf_from_rdf`).
+    """
 
     def __init__(self, schema: SchemaView, name: str):
         """Create a new instance.
@@ -296,6 +317,7 @@ class EnumValueConverter(ValueConverter):
         """
         self.values_by_iri = {}
         self.uris_by_value = {}
+        self.legacy_iris_read = set()
 
         definition = schema.get_enum(name)
         self.allowed_values = set(definition.permissible_values.keys())
@@ -315,6 +337,8 @@ class EnumValueConverter(ValueConverter):
             value = self.values_by_iri.get(obj)
             if value is None:
                 raise ValueError(f"Invalid enum value {obj}")
+            if obj in LEGACY_ENUM_IRIS:
+                self.legacy_iris_read.add(obj)
             return value
         elif isinstance(obj, Literal):
             if obj.datatype is None or obj.datatype == XSD.string:
@@ -844,7 +868,15 @@ class MappingSetRDFConverter(ObjectConverter):
         elif len(sets) > 1:
             logging.warning("More than one mapping set in graph, ignoring supernumerary sets")
 
+        enum_converters = self._get_enum_converters()
+        for ec in enum_converters:
+            ec.legacy_iris_read.clear()
         meta = self.dict_from_rdf(graph, sets[0], dest=meta)
+        # Report legacy enum IRIs once per document, not once per value
+        legacy_iris_read = set().union(*(ec.legacy_iris_read for ec in enum_converters))
+        for iri in sorted(legacy_iris_read):
+            logging.warning(LEGACY_ENUM_IRIS[iri])
+
         if MAPPINGS in meta:
             # dict_from_rdf returns a dictionary containing everything,
             # including the mappings. We must take the mappings out and
@@ -856,6 +888,16 @@ class MappingSetRDFConverter(ObjectConverter):
             df = DataFrame()
 
         return MappingSetDataFrame.with_converter(df=df, metadata=meta, converter=curie_converter)
+
+    def _get_enum_converters(self) -> List[EnumValueConverter]:
+        """Get the enum value converters used to parse a mapping set."""
+        object_converters = [self, self.mapping_converter, self.extension_definition_converter]
+        return [
+            vc
+            for oc in object_converters
+            for vc in oc.value_converters.values()
+            if isinstance(vc, EnumValueConverter)
+        ]
 
     @override
     def _init_dict_from_rdf(self, graph: Graph, subject: Node, dest: Dict[str, Any]) -> None:

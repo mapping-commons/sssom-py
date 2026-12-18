@@ -341,37 +341,57 @@ class TestParse(unittest.TestCase):
         self.assertEqual(msdf.metadata[PUBLICATION_DATE], date(2025, 10, 28))
         assert_dict_contains(self, expected_values, cast(pd.Series, msdf.df.loc[0]))
 
-    def test_parse_rdf_data_property_iris(self) -> None:
-        """Test that both owl:DataProperty and owl:DatatypeProperty are read as 'owl data property'.
+    def _parse_data_property_rdf(self, type_curie: str) -> MappingSetDataFrame:
+        """Parse a two-mapping SSSOM/RDF set that uses the given IRI for all entity types."""
+        ttl = dedent(f"""\
+            @prefix ORGENT: <https://example.org/entities/> .
+            @prefix COMENT: <https://example.com/entities/> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix semapv: <https://w3id.org/semapv/vocab/> .
+            @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+            @prefix sssom: <https://w3id.org/sssom/> .
+
+            <https://example.org/sets/dp> a sssom:MappingSet ;
+              sssom:object_type {type_curie} ;
+              sssom:mappings [ a owl:Axiom ;
+                  owl:annotatedProperty skos:exactMatch ;
+                  owl:annotatedSource ORGENT:0001 ;
+                  owl:annotatedTarget COMENT:0011 ;
+                  sssom:mapping_justification semapv:ManualMappingCuration ;
+                  sssom:subject_type {type_curie}
+                ], [ a owl:Axiom ;
+                  owl:annotatedProperty skos:exactMatch ;
+                  owl:annotatedSource ORGENT:0002 ;
+                  owl:annotatedTarget COMENT:0012 ;
+                  sssom:mapping_justification semapv:ManualMappingCuration ;
+                  sssom:subject_type {type_curie}
+                ] .
+            """)
+        g = Graph()
+        g.parse(data=ttl, format="turtle")
+        msdf = from_sssom_rdf(g)
+        self.assertEqual("owl data property", msdf.metadata[OBJECT_TYPE])
+        self.assertEqual(2, len(msdf.df))
+        for i in range(2):
+            self.assertEqual("owl data property", msdf.df.loc[i][SUBJECT_TYPE])
+        return msdf
+
+    def test_parse_rdf_legacy_data_property_iri(self) -> None:
+        """Test that owl:DataProperty is read as 'owl data property', with one warning per document.
 
         See https://github.com/mapping-commons/sssom/issues/599.
         """
-        for type_curie in ["owl:DataProperty", "owl:DatatypeProperty"]:
-            with self.subTest(type_curie=type_curie):
-                ttl = dedent(f"""\
-                    @prefix ORGENT: <https://example.org/entities/> .
-                    @prefix COMENT: <https://example.com/entities/> .
-                    @prefix owl: <http://www.w3.org/2002/07/owl#> .
-                    @prefix semapv: <https://w3id.org/semapv/vocab/> .
-                    @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
-                    @prefix sssom: <https://w3id.org/sssom/> .
+        with self.assertLogs("sssom.rdf_internal", level="WARNING") as cm:
+            self._parse_data_property_rdf("owl:DataProperty")
+        self.assertEqual(1, len(cm.output), cm.output)
+        self.assertIn("owl:DataProperty is not an OWL term", cm.output[0])
+        self.assertIn("owl:DatatypeProperty", cm.output[0])
+        self.assertIn("mapping-commons/sssom/issues/599", cm.output[0])
 
-                    <https://example.org/sets/dp> a sssom:MappingSet ;
-                      sssom:mappings [ a owl:Axiom ;
-                          owl:annotatedProperty skos:exactMatch ;
-                          owl:annotatedSource ORGENT:0001 ;
-                          owl:annotatedTarget COMENT:0011 ;
-                          sssom:mapping_justification semapv:ManualMappingCuration ;
-                          sssom:subject_type {type_curie} ;
-                          sssom:object_type {type_curie}
-                        ] .
-                    """)
-                g = Graph()
-                g.parse(data=ttl, format="turtle")
-                msdf = from_sssom_rdf(g)
-                self.assertEqual(1, len(msdf.df))
-                self.assertEqual("owl data property", msdf.df.loc[0][SUBJECT_TYPE])
-                self.assertEqual("owl data property", msdf.df.loc[0][OBJECT_TYPE])
+    def test_parse_rdf_data_property_iri(self) -> None:
+        """Test that owl:DatatypeProperty is read as 'owl data property' without a warning."""
+        with self.assertNoLogs("sssom.rdf_internal", level="WARNING"):
+            self._parse_data_property_rdf("owl:DatatypeProperty")
 
     def test_write_rdf_data_property_uses_schema_meaning(self) -> None:
         """Test that the legacy aliases do not change how 'owl data property' is written."""
@@ -399,6 +419,7 @@ class TestParse(unittest.TestCase):
         self.assertEqual(URIRef(owl + "DatatypeProperty"), converter.to_rdf("owl data property"))
         self.assertEqual("owl data property", converter.from_rdf(URIRef(owl + "DatatypeProperty")))
         self.assertEqual("owl data property", converter.from_rdf(URIRef(owl + "DataProperty")))
+        self.assertEqual({URIRef(owl + "DataProperty")}, converter.legacy_iris_read)
 
     def test_parse_rdf_with_record_id(self) -> None:
         """Test parsing a RDF file containing record IDs as named resources."""
