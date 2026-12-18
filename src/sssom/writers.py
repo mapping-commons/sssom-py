@@ -42,6 +42,7 @@ from .util import (
     SSSOM_DEFAULT_RDF_SERIALISATION,
     URI_SSSOM_MAPPINGS,
     MappingSetDataFrame,
+    _get_defined_extensions,
     get_file_extension,
     invert_mappings,
     sort_df_rows_columns,
@@ -99,7 +100,8 @@ def write_table(
     meta.update(msdf.metadata)
     meta[CURIE_MAP] = msdf.converter.bimap
     if sort:
-        msdf.df = sort_df_rows_columns(msdf.df)
+        extension_slots = _get_defined_extensions(msdf.metadata, msdf.converter, warn=False)
+        msdf.df = sort_df_rows_columns(msdf.df, extension_slots=list(extension_slots))
 
     if embedded_mode:
         lines = yaml.safe_dump(meta, allow_unicode=True).split("\n")
