@@ -255,6 +255,24 @@ class DoubleValueConverter(ValueConverter):
         return Literal(value, datatype=XSD.double)
 
 
+ENUM_IRI_ALIASES: Dict[str, Dict[URIRef, str]] = {
+    # The SSSOM schema used to give owl:DataProperty (not an OWL IRI) as
+    # the meaning of `owl data property`; it is being changed to
+    # owl:DatatypeProperty, see https://github.com/mapping-commons/sssom/issues/599.
+    # Accept both IRIs when reading, whichever one the installed schema
+    # uses, so that SSSOM/RDF files written before or after the fix load.
+    "entity_type_enum": {
+        URIRef("http://www.w3.org/2002/07/owl#DataProperty"): "owl data property",
+        URIRef("http://www.w3.org/2002/07/owl#DatatypeProperty"): "owl data property",
+    },
+}
+"""Extra IRIs accepted when reading enum values from RDF, per enum.
+
+These are only used by `EnumValueConverter.from_rdf`. Writing always
+uses the `meaning` IRI from the schema.
+"""
+
+
 class EnumValueConverter(ValueConverter):
     """Converter for enum-typed slots.
 
@@ -286,6 +304,9 @@ class EnumValueConverter(ValueConverter):
                 uri = URIRef(schema.expand_curie(v.meaning))
                 self.values_by_iri[uri] = k
                 self.uris_by_value[k] = uri
+        for uri, k in ENUM_IRI_ALIASES.get(name, {}).items():
+            if k in self.allowed_values:
+                self.values_by_iri.setdefault(uri, k)
 
     @override
     def from_rdf(self, obj: Node) -> Any:
