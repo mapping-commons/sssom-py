@@ -168,6 +168,31 @@ class TestDefinedExtensions(unittest.TestCase):
         self.assertEqual(["COMPONENT", "SYSTEM"], list(msdf.df["PartTypeName"]))
         self.assertEqual(["true", "false"], list(msdf.df["subject_dangling"]))
 
+    def test_from_sssom_dataframe_numbers(self) -> None:
+        """Integers in a column with a missing value, which pandas makes floats, keep no ``.0``."""
+        df = pd.DataFrame(
+            {
+                "subject_id": ["EX:1", "EX:3", "EX:5"],
+                "predicate_id": ["skos:exactMatch"] * 3,
+                "object_id": ["EX:2", "EX:4", "EX:6"],
+                "mapping_justification": ["semapv:ManualMappingCuration"] * 3,
+                "ext_count": [42, None, 7],
+                "ext_ratio": [0.5, 1.0, None],
+            }
+        )
+        self.assertEqual("float64", str(df["ext_count"].dtype))
+        meta = {
+            "mapping_set_id": "https://example.org/set/ext",
+            "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "extension_definitions": [
+                {"slot_name": "ext_count", "type_hint": "xsd:integer"},
+                {"slot_name": "ext_ratio", "type_hint": "xsd:double"},
+            ],
+        }
+        msdf = from_sssom_dataframe(df, prefix_map={"EX": "https://example.org/ex/"}, meta=meta)
+        self.assertEqual(["42", "", "7"], list(msdf.df["ext_count"]))
+        self.assertEqual(["0.5", "1", ""], list(msdf.df["ext_ratio"]))
+
     def test_invert(self) -> None:
         """Inverted mappings keep the values of their extension slots."""
         df = _parse(EXTENSION_TSV)

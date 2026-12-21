@@ -562,6 +562,9 @@ def _format_extension_value(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        # pandas turns a column of integers with a missing value into floats
+        return str(int(value))
     return str(value)
 
 
