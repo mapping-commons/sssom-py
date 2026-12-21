@@ -570,17 +570,22 @@ def _warn_non_standard_columns(
     mapping_slots: typing.Set[str],
     extension_slots: typing.Collection[str],
     keep_extensions: bool,
+    extension_log_level: int = _logging.WARNING,
 ) -> None:
-    """Log a warning for each non-standard column that does not make it into the mapping set."""
+    """Log a message for each non-standard column that does not make it into the mapping set.
+
+    Undefined columns are logged as a warning, extension slots at ``extension_log_level``.
+    """
     for column in df.columns:
         if column in mapping_slots or (keep_extensions and column in extension_slots):
             continue
         count = sum(not _is_empty_extension_value(value) for value in df[column])
         if column in extension_slots:
-            logging.warning(
+            logging.log(
+                extension_log_level,
                 f"Extension slot '{column}' is left out (non-empty values: {count}): "
                 f"MappingSet objects, and so SSSOM/JSON and JSON schema validation, "
-                f"do not support extension slots yet"
+                f"do not support extension slots yet",
             )
         else:
             logging.warning(
@@ -1029,13 +1034,25 @@ def _cell_element_values(
 # The following methods dont really belong in the parser package..
 
 
-def to_mapping_set_document(msdf: MappingSetDataFrame) -> MappingSetDocument:
+def to_mapping_set_document(
+    msdf: MappingSetDataFrame, *, warn_extensions: bool = False
+) -> MappingSetDocument:
     """Convert a MappingSetDataFrame to a MappingSetDocument.
 
-    A mapping set document cannot hold extension slots, so they are left out with a warning.
+    :param msdf: A mapping set dataframe
+    :param warn_extensions: A mapping set document cannot hold extension slots, so they are left
+        out. If true, log a warning for each of them, otherwise a debug message. Callers whose
+        output loses the extension values, such as the SSSOM/JSON writer, should set it.
+
+    :returns: A mapping set document
     """
     extension_slots = _get_defined_extensions(msdf.metadata, msdf.converter, warn=False)
-    ms = _get_mapping_set_from_df(df=msdf.df, meta=msdf.metadata, extension_slots=extension_slots)
+    ms = _get_mapping_set_from_df(
+        df=msdf.df,
+        meta=msdf.metadata,
+        extension_slots=extension_slots,
+        extension_log_level=_logging.WARNING if warn_extensions else _logging.DEBUG,
+    )
     return MappingSetDocument(mapping_set=ms, converter=msdf.converter)
 
 
@@ -1046,6 +1063,7 @@ def _get_mapping_set_from_df(
     *,
     extension_slots: typing.Collection[str] = (),
     extension_values: Optional[List[Dict[str, str]]] = None,
+    extension_log_level: int = _logging.WARNING,
 ) -> MappingSet:
     """Build a mapping set from a dataframe.
 
@@ -1059,6 +1077,8 @@ def _get_mapping_set_from_df(
     :param extension_values: If given, the values of the extension slots of each mapping added
         to the mapping set are appended to it, as a dictionary from slot name to value, since
         the mapping objects cannot hold them. If not given, extension slots are left out.
+    :param extension_log_level: The level of the message logged for each extension slot that is
+        left out.
 
     :returns: A mapping set
     """
@@ -1066,7 +1086,11 @@ def _get_mapping_set_from_df(
 
     mapping_slots = set(_get_sssom_schema_object().mapping_slots)
     _warn_non_standard_columns(
-        df, mapping_slots, extension_slots, keep_extensions=extension_values is not None
+        df,
+        mapping_slots,
+        extension_slots,
+        keep_extensions=extension_values is not None,
+        extension_log_level=extension_log_level,
     )
 
     has_justification_column = MAPPING_JUSTIFICATION in df.columns

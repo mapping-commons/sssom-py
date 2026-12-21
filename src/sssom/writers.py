@@ -599,7 +599,7 @@ def _update_sssom_context_with_prefixmap(converter: Converter) -> dict[str, Any]
 
 def to_json(msdf: MappingSetDataFrame) -> JsonObj:
     """Convert a mapping set dataframe to a JSON object."""
-    doc = to_mapping_set_document(msdf)
+    doc = to_mapping_set_document(msdf, warn_extensions=True)
     context = _update_sssom_context_with_prefixmap(doc.converter)
     data = JSONDumper().dumps(doc.mapping_set, contexts=json.dumps(context))
     json_obj = json.loads(data)

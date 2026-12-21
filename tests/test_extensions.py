@@ -10,8 +10,10 @@ import pandas as pd
 from click.testing import CliRunner
 
 from sssom.cli import convert, invert, parse, sort, validate
-from sssom.parsers import from_sssom_dataframe, parse_sssom_table
+from sssom.constants import SchemaValidationType
+from sssom.parsers import from_sssom_dataframe, parse_sssom_table, to_mapping_set_document
 from sssom.util import invert_mappings
+from sssom.validators import validate as validate_msdf
 from sssom.writers import write_json, write_rdf, write_table
 from tests.constants import data_dir, test_out_dir
 
@@ -259,6 +261,19 @@ class TestOtherFormats(unittest.TestCase):
         data = json.loads(out.getvalue())
         self.assertEqual(2, len(data["mappings"]))
         self.assertNotIn("target_domain_id", data["mappings"][0])
+        self.assertTrue(any("target_domain_id" in m for m in logs.output))
+
+    def test_parse_does_not_warn(self) -> None:
+        """Parsing a set with a defined extension, and converting it to a document, logs no warning."""
+        with self.assertNoLogs(level="WARNING"):
+            msdf = parse_sssom_table(io.StringIO(EXTENSION_TSV))
+            to_mapping_set_document(msdf)
+
+    def test_json_schema_validation_warns(self) -> None:
+        """JSON schema validation warns that it does not check the extension slots."""
+        msdf = parse_sssom_table(io.StringIO(EXTENSION_TSV))
+        with self.assertLogs("sssom", level="WARNING") as logs:
+            validate_msdf(msdf, [SchemaValidationType.JsonSchema], fail_on_error=False)
         self.assertTrue(any("target_domain_id" in m for m in logs.output))
 
     def test_rdf(self) -> None:
