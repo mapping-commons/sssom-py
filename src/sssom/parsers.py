@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import gzip
 import io
 import itertools as itt
@@ -9,7 +10,7 @@ import json
 import logging as _logging
 import os.path
 import typing
-from collections import ChainMap, Counter
+from collections import ChainMap
 from pathlib import Path
 from typing import (
     Any,
@@ -48,6 +49,7 @@ from sssom.constants import (
     CONFIDENCE,
     CURIE_MAP,
     DEFAULT_MAPPING_PROPERTIES,
+    EXTENSION_DEFINITIONS,
     LICENSE,
     MAPPING_JUSTIFICATION,
     MAPPING_JUSTIFICATION_UNSPECIFIED,
@@ -85,6 +87,7 @@ from .util import (
     SSSOM_DEFAULT_RDF_SERIALISATION,
     ExtensionLiteral,
     MappingSetDataFrame,
+    _get_defined_extensions,
     get_file_extension,
     get_prefixes_used_in_metadata,
     is_multivalued_slot,
@@ -533,14 +536,8 @@ def _init_mapping_set(meta: Optional[MetadataType]) -> MappingSet:
     return mapping_set
 
 
-def _get_mapping_dict(
-    row: pd.Series, bad_attrs: Counter[str], mapping_slots: typing.Set[str]
-) -> Dict[str, Any]:
-    """Generate a mapping dictionary from a given row of data.
-
-    It also updates the 'bad_attrs' counter for keys that are not present in the
-    sssom_schema_object's mapping_slots.
-    """
+def _get_mapping_dict(row: pd.Series, mapping_slots: typing.Set[str]) -> Dict[str, Any]:
+    """Generate a mapping dictionary from a given row of data, keeping only standard slots."""
     # Populate the mapping dictionary with key-value pairs from the row,
     # only if the value exists, is not NaN, and the key is in the schema's mapping slots.
     # The value could be a string or a list and is handled accordingly via _address_multivalued_slot().
@@ -550,12 +547,54 @@ def _get_mapping_dict(
         for k, v in row.to_dict().items()
         if v and pd.notna(v) and k in mapping_slots
     }
-
-    # Update bad_attrs for keys not in mapping_slots
-    bad_keys = set(row.keys()) - mapping_slots
-    for bad_key in bad_keys:
-        bad_attrs[bad_key] += 1
     return mdict
+
+
+def _is_empty_extension_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return not value
+    return value is None or (pd.api.types.is_scalar(value) and bool(pd.isna(value)))
+
+
+def _format_extension_value(value: Any) -> str:
+    """Turn the value of an extension slot into its SSSOM/TSV form."""
+    if isinstance(value, (bool, np.bool_)):
+        return "true" if value else "false"
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        # pandas turns a column of integers with a missing value into floats
+        return str(int(value))
+    return str(value)
+
+
+def _warn_non_standard_columns(
+    df: pd.DataFrame,
+    mapping_slots: typing.Set[str],
+    extension_slots: typing.Collection[str],
+    keep_extensions: bool,
+    extension_log_level: int = _logging.WARNING,
+) -> None:
+    """Log a message for each non-standard column that does not make it into the mapping set.
+
+    Undefined columns are logged as a warning, extension slots at ``extension_log_level``.
+    """
+    for column in df.columns:
+        if column in mapping_slots or (keep_extensions and column in extension_slots):
+            continue
+        count = sum(not _is_empty_extension_value(value) for value in df[column])
+        if column in extension_slots:
+            logging.log(
+                extension_log_level,
+                f"Extension slot '{column}' is left out (non-empty values: {count}): "
+                f"MappingSet objects, and so SSSOM/JSON and JSON schema validation, "
+                f"do not support extension slots yet",
+            )
+        else:
+            logging.warning(
+                f"Column '{column}' was discarded (non-empty values: {count}): it is neither a "
+                f"standard SSSOM slot nor an extension defined in {EXTENSION_DEFINITIONS}"
+            )
 
 
 def parse_alignment_xml(
@@ -592,6 +631,10 @@ def from_sssom_dataframe(
 ) -> MappingSetDataFrame:
     """Convert a dataframe to a MappingSetDataFrame.
 
+    Columns for extension slots defined in the ``extension_definitions`` of the metadata are kept,
+    after the standard columns. Their values are turned into strings in their SSSOM/TSV form.
+    Other non-standard columns are discarded with a warning.
+
     :param df: A mappings dataframe
     :param prefix_map: A prefix map
     :param meta: A metadata dictionary
@@ -606,9 +649,21 @@ def from_sssom_dataframe(
         df.replace({CONFIDENCE: r"^\s*$"}, np.nan, regex=True, inplace=True)
 
     problems: List[str] = []
-    mapping_set = _get_mapping_set_from_df(df=df, meta=meta, problems=problems)
+    extension_slots = [
+        slot for slot in _get_defined_extensions(meta or {}, converter) if slot in df.columns
+    ]
+    extension_values: List[Dict[str, str]] = []
+    mapping_set = _get_mapping_set_from_df(
+        df=df,
+        meta=meta,
+        problems=problems,
+        extension_slots=extension_slots,
+        extension_values=extension_values,
+    )
     doc = MappingSetDocument(mapping_set=mapping_set, converter=converter)
-    msdf = to_mapping_set_dataframe(doc)
+    msdf = MappingSetDataFrame.from_mapping_set_document(
+        doc, extension_values=pd.DataFrame(extension_values, columns=extension_slots)
+    )
     msdf.parse_problems = problems
     return msdf
 
@@ -982,9 +1037,25 @@ def _cell_element_values(
 # The following methods dont really belong in the parser package..
 
 
-def to_mapping_set_document(msdf: MappingSetDataFrame) -> MappingSetDocument:
-    """Convert a MappingSetDataFrame to a MappingSetDocument."""
-    ms = _get_mapping_set_from_df(df=msdf.df, meta=msdf.metadata)
+def to_mapping_set_document(
+    msdf: MappingSetDataFrame, *, warn_extensions: bool = False
+) -> MappingSetDocument:
+    """Convert a MappingSetDataFrame to a MappingSetDocument.
+
+    :param msdf: A mapping set dataframe
+    :param warn_extensions: A mapping set document cannot hold extension slots, so they are left
+        out. If true, log a warning for each of them, otherwise a debug message. Callers whose
+        output loses the extension values, such as the SSSOM/JSON writer, should set it.
+
+    :returns: A mapping set document
+    """
+    extension_slots = _get_defined_extensions(msdf.metadata, msdf.converter, warn=False)
+    ms = _get_mapping_set_from_df(
+        df=msdf.df,
+        meta=msdf.metadata,
+        extension_slots=extension_slots,
+        extension_log_level=_logging.WARNING if warn_extensions else _logging.DEBUG,
+    )
     return MappingSetDocument(mapping_set=ms, converter=msdf.converter)
 
 
@@ -992,6 +1063,10 @@ def _get_mapping_set_from_df(
     df: pd.DataFrame,
     meta: Optional[MetadataType] = None,
     problems: Optional[List[str]] = None,
+    *,
+    extension_slots: typing.Collection[str] = (),
+    extension_values: Optional[List[Dict[str, str]]] = None,
+    extension_log_level: int = _logging.WARNING,
 ) -> MappingSet:
     """Build a mapping set from a dataframe.
 
@@ -1001,13 +1076,25 @@ def _get_mapping_set_from_df(
         appended to it: mappings without a justification, and mappings dropped because they are
         not well-formed. Data rows are numbered from 1, not counting the metadata block and
         the header.
+    :param extension_slots: The columns of the dataframe that are defined extension slots.
+    :param extension_values: If given, the values of the extension slots of each mapping added
+        to the mapping set are appended to it, as a dictionary from slot name to value, since
+        the mapping objects cannot hold them. If not given, extension slots are left out.
+    :param extension_log_level: The level of the message logged for each extension slot that is
+        left out.
 
     :returns: A mapping set
     """
     mapping_set = _init_mapping_set(meta)
-    bad_attrs: Counter[str] = Counter()
 
     mapping_slots = set(_get_sssom_schema_object().mapping_slots)
+    _warn_non_standard_columns(
+        df,
+        mapping_slots,
+        extension_slots,
+        keep_extensions=extension_values is not None,
+        extension_log_level=extension_log_level,
+    )
 
     has_justification_column = MAPPING_JUSTIFICATION in df.columns
     if problems is not None and not has_justification_column and len(df):
@@ -1016,7 +1103,7 @@ def _get_mapping_set_from_df(
     # A loop rather than df.apply(), which calls its function once with an empty row when the
     # dataframe has no rows, and so reported a mapping that does not exist (#707).
     for row_number, (_, row) in enumerate(df.iterrows(), start=1):
-        mdict = _get_mapping_dict(row, bad_attrs, mapping_slots)
+        mdict = _get_mapping_dict(row, mapping_slots)
         if problems is not None and has_justification_column and MAPPING_JUSTIFICATION not in mdict:
             problems.append(f"Mapping in data row {row_number} has no {MAPPING_JUSTIFICATION}")
         try:
@@ -1027,9 +1114,16 @@ def _get_mapping_set_from_df(
                 problems.append(
                     f"Mapping in data row {row_number} is not well-formed and was dropped: {e}"
                 )
+            continue
+        if extension_values is not None:
+            extension_values.append(
+                {
+                    slot: _format_extension_value(row[slot])
+                    for slot in extension_slots
+                    if not _is_empty_extension_value(row[slot])
+                }
+            )
 
-    for k, v in bad_attrs.items():
-        logging.warning(f"No attr for {k} [{v} instances]")
     return mapping_set
 
 

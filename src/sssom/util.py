@@ -18,6 +18,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     TypeVar,
@@ -32,6 +33,7 @@ import validators
 from curies import Converter, ReferenceTuple
 from curies.w3c import QUALIFIED_CURIE_RE
 from linkml_runtime.linkml_model.types import Uriorcurie
+from rdflib.namespace import is_ncname
 from sssom_schema import Mapping as SSSOM_Mapping
 from sssom_schema import MappingSet, slots
 from typing_extensions import TypedDict
@@ -41,8 +43,11 @@ from .constants import (
     COLUMN_INVERT_DICTIONARY,
     COMMENT,
     CONFIDENCE,
+    EXTENSION_DEFAULT_PROPERTY_PREFIX,
     EXTENSION_DEFINITIONS,
+    EXTENSION_PROPERTY,
     EXTENSION_SLOT_NAME,
+    EXTENSION_TYPE_HINT,
     MAPPING_CARDINALITY,
     MAPPING_JUSTIFICATION,
     MAPPING_SET_ID,
@@ -177,12 +182,26 @@ class MappingSetDataFrame:
         return cls.from_mapping_set_document(doc)
 
     @classmethod
-    def from_mapping_set_document(cls, doc: MappingSetDocument) -> "MappingSetDataFrame":
-        """Instantiate from a mapping set document."""
+    def from_mapping_set_document(
+        cls, doc: MappingSetDocument, *, extension_values: Optional[pd.DataFrame] = None
+    ) -> "MappingSetDataFrame":
+        """Instantiate from a mapping set document.
+
+        :param doc: A mapping set document
+        :param extension_values: The values of extension slots, which a mapping set document
+            cannot hold. One row per mapping, in the order of ``doc.mapping_set.mappings``, and
+            one column per extension slot, in the order the columns should have in the result.
+
+        :returns: A mapping set dataframe
+        """
         if doc.mapping_set.mappings is None:
             return cls(df=pd.DataFrame(), converter=doc.converter)
 
         df = pd.DataFrame(get_dict_from_mapping(mapping) for mapping in doc.mapping_set.mappings)
+        extension_slots: Optional[List[str]] = None
+        if extension_values is not None:
+            extension_slots = [str(column) for column in extension_values.columns]
+            df = pd.concat([df, extension_values.reset_index(drop=True)], axis=1)
         meta = _extract_global_metadata(doc)
 
         # remove columns where all values are blank.
@@ -201,7 +220,7 @@ class MappingSetDataFrame:
         non_double_cols.replace(np.nan, "", inplace=True)
         df.update(non_double_cols)
 
-        df = sort_df_rows_columns(df)
+        df = sort_df_rows_columns(df, extension_slots=extension_slots)
         return cls.with_converter(df=df, converter=doc.converter, metadata=meta)
 
     def to_mapping_set_document(self) -> "MappingSetDocument":
@@ -1516,6 +1535,91 @@ def get_prefixes_used_in_metadata(meta: MetadataType) -> Set[str]:
     return prefixes
 
 
+#: Prefixes the SSSOM specification declares built-in but that are not in
+#: SSSOM_BUILT_IN_PREFIXES yet. Type hints of extension definitions use them.
+_EXTENSION_EXTRA_BUILT_IN_PREFIXES = {"xsd", "linkml"}
+
+
+def _is_resolvable_reference(value: Any, converter: Optional[Converter]) -> bool:
+    """Check that the property or type hint of an extension definition can be resolved to an IRI."""
+    if not isinstance(value, str):
+        return False
+    if _is_iri(value):
+        # The SSSOM/TSV specification wants CURIEs, but sssom-py accepts IRIs elsewhere too
+        return True
+    if not _is_curie(value):
+        return False
+    return (
+        converter is None
+        or converter.expand(value) is not None
+        or get_prefix_from_curie(value) in _EXTENSION_EXTRA_BUILT_IN_PREFIXES
+    )
+
+
+def _get_extension_definition_problem(definition: Any, converter: Optional[Converter]) -> str:
+    """Return why an extension definition must be ignored, or an empty string if it is valid."""
+    if not isinstance(definition, dict):
+        return "it is not a dictionary"
+    slot_name = definition.get(EXTENSION_SLOT_NAME)
+    if not isinstance(slot_name, str) or not is_ncname(slot_name):
+        return f"its {EXTENSION_SLOT_NAME} is missing or is not an NCName"
+    if slot_name in _get_sssom_schema_object().dict["slots"]:
+        return f"its {EXTENSION_SLOT_NAME} is the name of a standard slot"
+    unexpected = set(definition) - {EXTENSION_SLOT_NAME, EXTENSION_PROPERTY, EXTENSION_TYPE_HINT}
+    if unexpected:
+        return f"it has unexpected keys: {', '.join(sorted(unexpected))}"
+    for key in (EXTENSION_PROPERTY, EXTENSION_TYPE_HINT):
+        value = definition.get(key)
+        if value is not None and not _is_resolvable_reference(value, converter):
+            return f"its {key} {value!r} is neither a CURIE with a declared prefix nor an IRI"
+    return ""
+
+
+def _get_defined_extensions(
+    metadata: MetadataType, converter: Optional[Converter] = None, *, warn: bool = True
+) -> Dict[str, str]:
+    """Get the valid extension definitions of a mapping set.
+
+    A definition is ignored, as required for SSSOM/TSV readers by
+    https://mapping-commons.github.io/sssom/spec-formats-tsv/#non-standard-slots, if its slot
+    name is missing or is not an NCName, if it has keys other than ``slot_name``, ``property``
+    and ``type_hint``, or if its property or type hint cannot be resolved. It is also ignored if
+    its slot name is the name of a standard slot, or if it repeats the slot name or the property
+    of an earlier definition (https://mapping-commons.github.io/sssom/spec-model/#defined-extensions).
+
+    :param metadata: The metadata of a mapping set
+    :param converter: Used to check that CURIEs can be resolved. If not given, any CURIE is
+        accepted.
+    :param warn: If true, log a warning for each ignored definition.
+
+    :returns: A dictionary from the slot name of each valid definition to its property, sorted on
+        the property. A property given as a CURIE is expanded when the converter knows its
+        prefix. A definition without a property gets the default one the specification gives.
+    """
+    definitions = metadata.get(EXTENSION_DEFINITIONS) or []
+    log = logging.warning if warn else logging.debug
+    if not isinstance(definitions, list):
+        log(f"Ignoring {EXTENSION_DEFINITIONS}: it is not a list")
+        return {}
+    rv: Dict[str, str] = {}
+    for definition in definitions:
+        problem = _get_extension_definition_problem(definition, converter)
+        if not problem:
+            slot_name = definition[EXTENSION_SLOT_NAME]
+            prop = definition.get(EXTENSION_PROPERTY)
+            if prop is None:
+                prop = EXTENSION_DEFAULT_PROPERTY_PREFIX + slot_name
+            elif converter is not None and not _is_iri(prop):
+                prop = converter.expand(prop) or prop
+            if slot_name in rv or prop in rv.values():
+                problem = "another definition has the same slot name or property"
+        if problem:
+            log(f"Ignoring extension definition {definition!r}: {problem}")
+            continue
+        rv[slot_name] = prop
+    return dict(sorted(rv.items(), key=lambda item: item[1]))
+
+
 def filter_out_prefixes(
     df: pd.DataFrame,
     filter_prefixes: List[str],
@@ -1633,19 +1737,28 @@ def reconcile_prefix_and_data(
 
 
 def sort_df_rows_columns(
-    df: pd.DataFrame, by_columns: bool = True, by_rows: bool = True
+    df: pd.DataFrame,
+    by_columns: bool = True,
+    by_rows: bool = True,
+    *,
+    extension_slots: Optional[Sequence[str]] = None,
 ) -> pd.DataFrame:
     """Canonical sorting of DataFrame columns.
 
     :param df: Pandas DataFrame with random column sequence.
     :param by_columns: Boolean flag to sort columns canonically.
     :param by_rows: Boolean flag to sort rows by column #1 (ascending order).
+    :param extension_slots: Extension slots whose columns are kept when sorting columns. They go
+        after the standard columns, in the given order. Other non-standard columns are dropped.
 
     :returns: Pandas DataFrame columns sorted canonically.
     """
     if by_columns and len(df.columns) > 0:
         column_sequence = [
             col for col in _get_sssom_schema_object().dict["slots"].keys() if col in df.columns
+        ]
+        column_sequence += [
+            col for col in extension_slots or [] if col in df.columns and col not in column_sequence
         ]
         df = df.reindex(column_sequence, axis=1)
     if by_rows and len(df) > 0:
@@ -1819,13 +1932,23 @@ def invert_mappings(
         non_inverted_df_by_predicate = non_predicate_modified_df.loc[
             ~non_predicate_modified_df[PREDICATE_ID].isin(list(predicate_invert_map.keys()))
         ]
+    # Extension slots can start with subject or object too, but have no inverse
     list_of_subject_object_columns = [
-        x for x in df_to_invert.columns if x.startswith(("subject", "object"))
+        x
+        for x in df_to_invert.columns
+        if x.startswith(("subject", "object")) and x in columns_invert_map
     ]
     inverted_df = df_to_invert.rename(
         columns=_invert_column_names(list_of_subject_object_columns, columns_invert_map)
     )
-    inverted_df = sort_df_rows_columns(inverted_df, by_rows=False)
+    # Keep the non-standard columns, such as extension slots, or the inverted mappings lose
+    # their values
+    standard_slots = _get_sssom_schema_object().dict["slots"]
+    inverted_df = sort_df_rows_columns(
+        inverted_df,
+        by_rows=False,
+        extension_slots=[col for col in inverted_df.columns if col not in standard_slots],
+    )
     inverted_df[PREDICATE_ID] = inverted_df[PREDICATE_ID].map(predicate_invert_map)
     if update_justification:
         inverted_df[MAPPING_JUSTIFICATION] = SEMAPV.MappingInversion.value

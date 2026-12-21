@@ -128,6 +128,11 @@ OTHER = "other"
 COMMENT = "comment"
 EXTENSION_DEFINITIONS = "extension_definitions"
 EXTENSION_SLOT_NAME = "slot_name"
+EXTENSION_PROPERTY = "property"
+EXTENSION_TYPE_HINT = "type_hint"
+#: Prefix of the property of an extension whose definition has none,
+#: see https://mapping-commons.github.io/sssom/spec-model/#non-standard-slots
+EXTENSION_DEFAULT_PROPERTY_PREFIX = "http://sssom.invalid/"
 
 CURIE_MAP = "curie_map"
 SUBJECT_SOURCE_ID = "subject_source_id"

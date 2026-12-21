@@ -219,7 +219,7 @@ def _json_schema_report(msdf: MappingSetDataFrame) -> ValidationReport:
         schema=SCHEMA_YAML,
         validation_plugins=[JsonschemaValidationPlugin(closed=False)],
     )
-    mapping_set = to_mapping_set_document(msdf).mapping_set
+    mapping_set = to_mapping_set_document(msdf, warn_extensions=True).mapping_set
 
     # mapping_set_yaml = asdict(mapping_set)
     # mapping_set_dict = _clean_dict(mapping_set_yaml)
