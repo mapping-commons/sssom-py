@@ -9,8 +9,9 @@ import click
 import pandas as pd
 from click.testing import CliRunner
 
-from sssom.cli import convert, parse, sort, validate
+from sssom.cli import convert, invert, parse, sort, validate
 from sssom.parsers import from_sssom_dataframe, parse_sssom_table
+from sssom.util import invert_mappings
 from sssom.writers import write_json, write_rdf, write_table
 from tests.constants import data_dir, test_out_dir
 
@@ -165,6 +166,36 @@ class TestDefinedExtensions(unittest.TestCase):
         self.assertEqual(["COMPONENT", "SYSTEM"], list(msdf.df["PartTypeName"]))
         self.assertEqual(["true", "false"], list(msdf.df["subject_dangling"]))
 
+    def test_invert(self) -> None:
+        """Inverted mappings keep the values of their extension slots."""
+        df = _parse(EXTENSION_TSV)
+        for merge_inverted in (True, False):
+            with self.subTest(merge_inverted=merge_inverted):
+                inverted = invert_mappings(df, merge_inverted=merge_inverted)
+                self.assertEqual(
+                    {"EX:2": "Observation", "EX:4": "Measurement"},
+                    {
+                        s: v
+                        for s, v in zip(inverted["subject_id"], inverted["target_domain_id"])
+                        if s in ("EX:2", "EX:4")
+                    },
+                )
+                self.assertEqual(4 if merge_inverted else 2, len(inverted))
+
+    def test_invert_extension_named_like_subject_slot(self) -> None:
+        """An extension slot whose name starts with subject is kept as it is."""
+        text = (
+            HEADER
+            + "#extension_definitions:\n"
+            + "#  - slot_name: subject_dangling\n"
+            + "#    property: EX:subject_dangling\n"
+            + "subject_id\tpredicate_id\tobject_id\tmapping_justification\tsubject_dangling\n"
+            + "EX:1\tskos:exactMatch\tEX:2\tsemapv:ManualMappingCuration\ttrue\n"
+        )
+        inverted = invert_mappings(_parse(text), merge_inverted=False)
+        self.assertEqual(["EX:2"], list(inverted["subject_id"]))
+        self.assertEqual(["true"], list(inverted["subject_dangling"]))
+
 
 class TestUndefinedAndInvalidExtensions(unittest.TestCase):
     """Columns without a valid definition are discarded, as the specification requires."""
@@ -272,6 +303,13 @@ class TestExtensionsCLI(unittest.TestCase):
         written = self._run(sort, [])
         self.assertEqual("target_domain_id", _header_row(written)[-1])
         self.assertIn("\tMeasurement", written)
+
+    def test_invert(self) -> None:
+        """``sssom invert`` keeps the extension values of the inverted mappings."""
+        written = self._run(invert, [])
+        self.assertEqual("target_domain_id", _header_row(written)[-1])
+        self.assertIn("EX:2\tskos:exactMatch\tEX:1\tsemapv:MappingInversion\tObservation", written)
+        self.assertIn("EX:4\tskos:exactMatch\tEX:3\tsemapv:MappingInversion\tMeasurement", written)
 
     def test_validate(self) -> None:
         """``sssom validate`` accepts a set with a defined extension."""

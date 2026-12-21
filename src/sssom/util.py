@@ -1932,13 +1932,23 @@ def invert_mappings(
         non_inverted_df_by_predicate = non_predicate_modified_df.loc[
             ~non_predicate_modified_df[PREDICATE_ID].isin(list(predicate_invert_map.keys()))
         ]
+    # Extension slots can start with subject or object too, but have no inverse
     list_of_subject_object_columns = [
-        x for x in df_to_invert.columns if x.startswith(("subject", "object"))
+        x
+        for x in df_to_invert.columns
+        if x.startswith(("subject", "object")) and x in columns_invert_map
     ]
     inverted_df = df_to_invert.rename(
         columns=_invert_column_names(list_of_subject_object_columns, columns_invert_map)
     )
-    inverted_df = sort_df_rows_columns(inverted_df, by_rows=False)
+    # Keep the non-standard columns, such as extension slots, or the inverted mappings lose
+    # their values
+    standard_slots = _get_sssom_schema_object().dict["slots"]
+    inverted_df = sort_df_rows_columns(
+        inverted_df,
+        by_rows=False,
+        extension_slots=[col for col in inverted_df.columns if col not in standard_slots],
+    )
     inverted_df[PREDICATE_ID] = inverted_df[PREDICATE_ID].map(predicate_invert_map)
     if update_justification:
         inverted_df[MAPPING_JUSTIFICATION] = SEMAPV.MappingInversion.value
