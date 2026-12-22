@@ -1,14 +1,17 @@
 """Tests for the SSSOM/JSON parser."""
 
+import io
 import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from typing import Any, Dict
 
-from sssom.constants import CURIE_MAP
-from sssom.parsers import parse_sssom_json
+from sssom.constants import CURIE_MAP, SUBJECT_TYPE
+from sssom.parsers import parse_sssom_json, parse_sssom_table
 from sssom.util import MappingSetDataFrame
+from sssom.writers import write_json, write_table
 
 FOO_URL = "https://example.org/foo/"
 BAR_URL = "https://example.org/bar/"
@@ -109,3 +112,36 @@ class TestParseJSONPrefixes(unittest.TestCase):
             msdf = self._parse(doc)
         self._assert_foo_bar(msdf)
         self.assertTrue(any("FOO" in line and "curie_map" in line for line in logs.output))
+
+
+class TestParseJSONSetLevelSlots(unittest.TestCase):
+    """Test that slots set at mapping set level survive a TSV to JSON to TSV round trip."""
+
+    def test_round_trip_set_level_enum(self) -> None:
+        """Test an enum slot (subject_type) given at mapping set level."""
+        tsv = dedent("""\
+            #curie_map:
+            #  FOO: https://example.org/foo/
+            #  BAR: https://example.org/bar/
+            #mapping_set_id: https://example.org/sets/test
+            #license: https://creativecommons.org/publicdomain/zero/1.0/
+            #subject_type: owl class
+            subject_id\tpredicate_id\tobject_id\tmapping_justification
+            FOO:1\tskos:exactMatch\tBAR:1\tsemapv:ManualMappingCuration
+            FOO:2\tskos:exactMatch\tBAR:2\tsemapv:ManualMappingCuration
+            """)
+        msdf = parse_sssom_table(io.StringIO(tsv))
+        with TemporaryDirectory() as directory:
+            path = Path(directory).joinpath("test.sssom.json")
+            with path.open("w") as file:
+                write_json(msdf, file)
+            unpropagated = parse_sssom_json(path, propagate=False)
+            propagated = parse_sssom_json(path)
+
+        self.assertEqual("owl class", unpropagated.metadata[SUBJECT_TYPE])
+        self.assertEqual(["owl class", "owl class"], list(propagated.df[SUBJECT_TYPE]))
+        self.assertNotIn(SUBJECT_TYPE, propagated.metadata)
+
+        out = io.StringIO()
+        write_table(unpropagated, out)
+        self.assertIn("subject_type: owl class", out.getvalue())
