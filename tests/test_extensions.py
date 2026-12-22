@@ -11,10 +11,16 @@ from click.testing import CliRunner
 
 from sssom.cli import convert, invert, parse, sort, validate
 from sssom.constants import SchemaValidationType
-from sssom.parsers import from_sssom_dataframe, parse_sssom_table, to_mapping_set_document
+from sssom.parsers import (
+    from_sssom_dataframe,
+    from_sssom_json,
+    parse_sssom_json,
+    parse_sssom_table,
+    to_mapping_set_document,
+)
 from sssom.util import invert_mappings
 from sssom.validators import validate as validate_msdf
-from sssom.writers import write_json, write_rdf, write_table
+from sssom.writers import to_json, write_json, write_rdf, write_table
 from tests.constants import data_dir, test_out_dir
 
 #: The example from https://github.com/mapping-commons/sssom-py/issues/583
@@ -130,11 +136,13 @@ class TestDefinedExtensions(unittest.TestCase):
         )
 
     def test_sssom11_test_file(self) -> None:
-        """The defined mapping-level extension in the SSSOM 1.1 test file is kept, the undefined one is not."""
+        """The defined extensions in the SSSOM 1.1 test file are kept, the undefined ones are not."""
         msdf = parse_sssom_table(data_dir / "sssom11-extensions.sssom.tsv")
         self.assertIn("ext_fooable", msdf.df.columns)
         self.assertNotIn("ext_undefined", msdf.df.columns)
         self.assertEqual({"true", "false"}, set(msdf.df["ext_fooable"]))
+        self.assertEqual(79, msdf.metadata["ext_fooability_scale"])
+        self.assertNotIn("ext_undefined", msdf.metadata)
 
     def test_from_sssom_dataframe_meta(self) -> None:
         """Extensions declared through ``meta`` are kept, with values in their SSSOM/TSV form."""
@@ -274,19 +282,262 @@ class TestUndefinedAndInvalidExtensions(unittest.TestCase):
                     self.assertNotIn(slot, df.columns)
 
 
+#: Defined extensions with several type hints, on the mapping set and on mappings
+TYPED_EXTENSION_TSV = """\
+#curie_map:
+#  EX: https://example.org/ex/
+#mapping_set_id: https://example.org/set/typed
+#license: https://creativecommons.org/publicdomain/zero/1.0/
+#extension_definitions:
+#  - slot_name: ext_flag
+#    property: EX:flag
+#    type_hint: xsd:boolean
+#  - slot_name: ext_count
+#    property: EX:count
+#    type_hint: xsd:integer
+#  - slot_name: ext_score
+#    property: EX:score
+#    type_hint: http://www.w3.org/2001/XMLSchema#double
+#  - slot_name: ext_note
+#    property: EX:note
+#  - slot_name: ext_related
+#    property: EX:related
+#    type_hint: linkml:Uriorcurie
+#  - slot_name: ext_set_version
+#    property: EX:version
+#    type_hint: xsd:integer
+#  - slot_name: ext_set_reviewed
+#    property: EX:reviewed
+#    type_hint: xsd:boolean
+#  - slot_name: ext_set_label
+#    property: EX:label
+#    type_hint: xsd:string
+#ext_set_version: 3
+#ext_set_reviewed: true
+#ext_set_label: '12'
+subject_id\tpredicate_id\tobject_id\tmapping_justification\text_flag\text_count\text_score\text_note\text_related
+EX:1\tskos:exactMatch\tEX:2\tsemapv:ManualMappingCuration\ttrue\t42\t0.5\t42\tEX:9
+EX:3\tskos:exactMatch\tEX:4\tsemapv:ManualMappingCuration\tfalse\t\t1.25\ta note\t
+"""
+
+#: A hand-written SSSOM/JSON set in the form the SSSOM/JSON specification gives
+SPEC_STYLE_JSON = {
+    "@context": {"EX": "https://example.org/ex/"},
+    "@type": "MappingSet",
+    "mapping_set_id": "https://example.org/set/spec",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "extension_definitions": [
+        {"slot_name": "ext_fooable", "property": "EX:isFooable", "type_hint": "xsd:boolean"},
+        {
+            "slot_name": "ext_fooability_scale",
+            "property": "EX:fooabilityScale",
+            "type_hint": "xsd:integer",
+        },
+        {
+            "slot_name": "ext_weight",
+            "property": "https://example.org/ex/weight",
+            "type_hint": "http://www.w3.org/2001/XMLSchema#double",
+        },
+    ],
+    "ext_fooability_scale": 79,
+    "ext_undefined": "bar",
+    "mappings": [
+        {
+            "@type": "Mapping",
+            "subject_id": "EX:1",
+            "predicate_id": "skos:exactMatch",
+            "object_id": "EX:2",
+            "mapping_justification": "semapv:ManualMappingCuration",
+            "ext_fooable": True,
+            "ext_weight": 0.75,
+            "ext_undefined": "bar",
+        },
+        {
+            "subject_id": "EX:3",
+            "predicate_id": "skos:exactMatch",
+            "object_id": "EX:4",
+            "mapping_justification": "semapv:ManualMappingCuration",
+            "ext_fooable": False,
+        },
+    ],
+}
+
+
+def _by_subject(mappings: list[dict[str, object]]) -> dict[object, dict[str, object]]:
+    return {mapping["subject_id"]: mapping for mapping in mappings}
+
+
+class TestJSON(unittest.TestCase):
+    """Defined extension slots are written to and read from SSSOM/JSON."""
+
+    def _write_spec_style_json(self) -> Path:
+        path = Path(test_out_dir) / "extension_slots_spec_style.sssom.json"
+        path.write_text(json.dumps(SPEC_STYLE_JSON, indent=2))
+        return path
+
+    def test_write_json_typed_values(self) -> None:
+        """Extension values are written on the set and on the mappings, typed after their type hint."""
+        msdf = parse_sssom_table(io.StringIO(TYPED_EXTENSION_TSV))
+        with self.assertNoLogs("sssom", level="WARNING"):
+            data = to_json(msdf)
+
+        self.assertEqual(
+            [definition["slot_name"] for definition in data["extension_definitions"]],
+            [
+                "ext_flag",
+                "ext_count",
+                "ext_score",
+                "ext_note",
+                "ext_related",
+                "ext_set_version",
+                "ext_set_reviewed",
+                "ext_set_label",
+            ],
+        )
+        self.assertEqual(
+            {"slot_name": "ext_flag", "property": "EX:flag", "type_hint": "xsd:boolean"},
+            data["extension_definitions"][0],
+        )
+
+        self.assertIs(type(data["ext_set_version"]), int)
+        self.assertEqual(3, data["ext_set_version"])
+        self.assertIs(True, data["ext_set_reviewed"])
+        self.assertEqual("12", data["ext_set_label"])
+
+        mappings = _by_subject(data["mappings"])
+        first = mappings["EX:1"]
+        self.assertIs(True, first["ext_flag"])
+        self.assertIs(type(first["ext_count"]), int)
+        self.assertEqual(42, first["ext_count"])
+        self.assertEqual(0.5, first["ext_score"])
+        self.assertEqual("42", first["ext_note"])
+        self.assertEqual("EX:9", first["ext_related"])
+        second = mappings["EX:3"]
+        self.assertIs(False, second["ext_flag"])
+        self.assertNotIn("ext_count", second)
+        self.assertEqual(1.25, second["ext_score"])
+        self.assertEqual("a note", second["ext_note"])
+        self.assertNotIn("ext_related", second)
+
+    def test_tsv_json_tsv_round_trip(self) -> None:
+        """SSSOM/TSV to SSSOM/JSON and back keeps the definitions and the extension values."""
+        msdf = parse_sssom_table(io.StringIO(TYPED_EXTENSION_TSV))
+        tsv_before = io.StringIO()
+        write_table(msdf, tsv_before)
+
+        path = Path(test_out_dir) / "extension_slots_round_trip.sssom.json"
+        write_json(msdf, path)
+        msdf2 = parse_sssom_json(path)
+
+        self.assertEqual(
+            msdf.metadata["extension_definitions"], msdf2.metadata["extension_definitions"]
+        )
+        for slot in ("ext_set_version", "ext_set_reviewed", "ext_set_label"):
+            self.assertEqual(msdf.metadata[slot], msdf2.metadata[slot], slot)
+
+        # Sorted on their property
+        extension_columns = ["ext_count", "ext_flag", "ext_note", "ext_related", "ext_score"]
+        self.assertEqual(extension_columns, list(msdf2.df.columns[-5:]))
+        before = parse_sssom_table(io.StringIO(tsv_before.getvalue())).df
+        pd.testing.assert_frame_equal(before, msdf2.df)
+
+        tsv_after = io.StringIO()
+        write_table(msdf2, tsv_after)
+        self.assertEqual(_header_row(tsv_before.getvalue()), _header_row(tsv_after.getvalue()))
+        lines = [
+            line
+            for line in tsv_before.getvalue().splitlines()
+            if line.startswith(("EX:", "# ext_set"))
+        ]
+        self.assertEqual(5, len(lines), tsv_before.getvalue())
+        for line in lines:
+            self.assertIn(line, tsv_after.getvalue().splitlines())
+
+    def test_read_spec_style_json(self) -> None:
+        """A hand-written SSSOM/JSON set keeps its defined extensions and drops the undefined ones."""
+        path = self._write_spec_style_json()
+        with self.assertLogs("sssom", level="WARNING") as logs:
+            msdf = parse_sssom_json(path)
+
+        self.assertEqual(
+            SPEC_STYLE_JSON["extension_definitions"], msdf.metadata["extension_definitions"]
+        )
+        self.assertTrue(
+            all(type(d) is dict for d in msdf.metadata["extension_definitions"]),
+            msdf.metadata["extension_definitions"],
+        )
+        self.assertEqual(79, msdf.metadata["ext_fooability_scale"])
+        self.assertNotIn("ext_undefined", msdf.metadata)
+
+        df = msdf.df
+        self.assertEqual(
+            {"EX:1": "true", "EX:3": "false"}, dict(zip(df["subject_id"], df["ext_fooable"]))
+        )
+        self.assertEqual(
+            {"EX:1": "0.75", "EX:3": ""}, dict(zip(df["subject_id"], df["ext_weight"]))
+        )
+        self.assertNotIn("ext_undefined", df.columns)
+
+        undefined = [m for m in logs.output if "ext_undefined" in m]
+        self.assertEqual(2, len(undefined), logs.output)
+        self.assertTrue(any("1 mapping" in m for m in undefined), undefined)
+
+    def test_cli_parse_json(self) -> None:
+        """``sssom parse`` reads extension slots from SSSOM/JSON and writes them to SSSOM/TSV."""
+        path = self._write_spec_style_json()
+        output = Path(test_out_dir) / "extension_slots_spec_style.out.tsv"
+        result = CliRunner().invoke(parse, [path.as_posix(), "-I", "json", "-o", output.as_posix()])
+        self.assertEqual(0, result.exit_code, result.output)
+        written = output.read_text()
+        self.assertEqual(["ext_fooable", "ext_weight"], _header_row(written)[-2:])
+        self.assertIn("ext_fooability_scale: 79", written)
+        self.assertIn("\ttrue\t0.75", written)
+
+    def test_json_round_trip(self) -> None:
+        """Reading a hand-written SSSOM/JSON set and writing it again keeps the typed values."""
+        msdf = parse_sssom_json(self._write_spec_style_json())
+        data = to_json(msdf)
+        self.assertEqual(79, data["ext_fooability_scale"])
+        self.assertNotIn("ext_undefined", data)
+        mappings = _by_subject(data["mappings"])
+        self.assertIs(True, mappings["EX:1"]["ext_fooable"])
+        self.assertEqual(0.75, mappings["EX:1"]["ext_weight"])
+        self.assertIs(False, mappings["EX:3"]["ext_fooable"])
+        self.assertNotIn("ext_weight", mappings["EX:3"])
+        self.assertNotIn("ext_undefined", mappings["EX:1"])
+
+    def test_composite_values_discarded(self) -> None:
+        """Arrays and objects are not valid extension values, so the reader discards them."""
+        doc = json.loads(json.dumps(SPEC_STYLE_JSON))
+        doc["ext_fooability_scale"] = [79]
+        doc["mappings"][0]["ext_weight"] = {"value": 0.75}
+        with self.assertLogs("sssom", level="WARNING") as logs:
+            msdf = from_sssom_json(doc, prefix_map={"EX": "https://example.org/ex/"})
+        self.assertNotIn("ext_fooability_scale", msdf.metadata)
+        # The only other value was in the second mapping, which has none
+        self.assertNotIn("ext_weight", msdf.df.columns)
+        self.assertEqual(["true", "false"], list(msdf.df["ext_fooable"]))
+        self.assertTrue(any("ext_fooability_scale" in m for m in logs.output))
+        self.assertTrue(any("ext_weight" in m for m in logs.output))
+
+    def test_from_sssom_json_does_not_change_input(self) -> None:
+        """Reading a JSON object does not remove the extension keys from the caller's object."""
+        doc = json.loads(json.dumps(SPEC_STYLE_JSON))
+        from_sssom_json(doc, prefix_map={"EX": "https://example.org/ex/"})
+        self.assertEqual(SPEC_STYLE_JSON, doc)
+
+    def test_write_invalid_typed_value(self) -> None:
+        """A value that does not fit its type hint is written as a string, with a warning."""
+        text = TYPED_EXTENSION_TSV.replace("\t42\t0.5\t", "\tmany\t0.5\t")
+        msdf = parse_sssom_table(io.StringIO(text))
+        with self.assertLogs("sssom", level="WARNING") as logs:
+            data = to_json(msdf)
+        self.assertEqual("many", _by_subject(data["mappings"])["EX:1"]["ext_count"])
+        self.assertTrue(any("ext_count" in m for m in logs.output), logs.output)
+
+
 class TestOtherFormats(unittest.TestCase):
     """Formats that do not support extensions yet drop them without failing."""
-
-    def test_json(self) -> None:
-        """Writing SSSOM/JSON drops extension slots with a warning."""
-        msdf = parse_sssom_table(io.StringIO(EXTENSION_TSV))
-        out = io.StringIO()
-        with self.assertLogs("sssom", level="WARNING") as logs:
-            write_json(msdf, out)
-        data = json.loads(out.getvalue())
-        self.assertEqual(2, len(data["mappings"]))
-        self.assertNotIn("target_domain_id", data["mappings"][0])
-        self.assertTrue(any("target_domain_id" in m for m in logs.output))
 
     def test_parse_does_not_warn(self) -> None:
         """Parsing a set with a defined extension, and converting it to a document, logs no warning."""
