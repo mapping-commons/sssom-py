@@ -133,6 +133,9 @@ EXTENSION_TYPE_HINT = "type_hint"
 #: Prefix of the property of an extension whose definition has none,
 #: see https://mapping-commons.github.io/sssom/spec-model/#non-standard-slots
 EXTENSION_DEFAULT_PROPERTY_PREFIX = "http://sssom.invalid/"
+XSD_NAMESPACE = "http://www.w3.org/2001/XMLSchema#"
+#: Type hint of an extension whose definition has none
+EXTENSION_DEFAULT_TYPE_HINT = XSD_NAMESPACE + "string"
 
 CURIE_MAP = "curie_map"
 SUBJECT_SOURCE_ID = "subject_source_id"

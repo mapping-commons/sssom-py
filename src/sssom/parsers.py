@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import gzip
 import io
@@ -10,7 +11,7 @@ import json
 import logging as _logging
 import os.path
 import typing
-from collections import ChainMap
+from collections import ChainMap, Counter
 from pathlib import Path
 from typing import (
     Any,
@@ -568,6 +569,32 @@ def _format_extension_value(value: Any) -> str:
     return str(value)
 
 
+def _is_composite_value(value: Any) -> bool:
+    return isinstance(value, (list, tuple, set, dict))
+
+
+def _get_set_extension_values(
+    metadata: MetadataType, extension_slots: typing.Iterable[str]
+) -> Dict[str, Any]:
+    """Get the values of the set-level extension slots from the metadata of a mapping set.
+
+    Composite values (lists and dictionaries) are not allowed for extension slots, see
+    https://mapping-commons.github.io/sssom/spec-model/#restrictions-on-the-values-of-extension-slots,
+    so they are discarded with a warning.
+    """
+    rv: Dict[str, Any] = {}
+    for slot in extension_slots:
+        value = metadata.get(slot)
+        if _is_composite_value(value):
+            logging.warning(
+                f"Extension slot '{slot}' of the mapping set was discarded: its value is not "
+                f"a single value"
+            )
+        elif not _is_empty_extension_value(value):
+            rv[slot] = value
+    return rv
+
+
 def _warn_non_standard_columns(
     df: pd.DataFrame,
     mapping_slots: typing.Set[str],
@@ -587,8 +614,8 @@ def _warn_non_standard_columns(
             logging.log(
                 extension_log_level,
                 f"Extension slot '{column}' is left out (non-empty values: {count}): "
-                f"MappingSet objects, and so SSSOM/JSON and JSON schema validation, "
-                f"do not support extension slots yet",
+                f"Mapping objects, and so JSON schema validation, do not support extension "
+                f"slots yet",
             )
         else:
             logging.warning(
@@ -633,7 +660,8 @@ def from_sssom_dataframe(
 
     Columns for extension slots defined in the ``extension_definitions`` of the metadata are kept,
     after the standard columns. Their values are turned into strings in their SSSOM/TSV form.
-    Other non-standard columns are discarded with a warning.
+    Other non-standard columns are discarded with a warning. Values of defined extension slots
+    in the metadata are kept as they are, unless they are lists or dictionaries.
 
     :param df: A mappings dataframe
     :param prefix_map: A prefix map
@@ -649,9 +677,8 @@ def from_sssom_dataframe(
         df.replace({CONFIDENCE: r"^\s*$"}, np.nan, regex=True, inplace=True)
 
     problems: List[str] = []
-    extension_slots = [
-        slot for slot in _get_defined_extensions(meta or {}, converter) if slot in df.columns
-    ]
+    defined_extensions = _get_defined_extensions(meta or {}, converter)
+    extension_slots = [slot for slot in defined_extensions if slot in df.columns]
     extension_values: List[Dict[str, str]] = []
     mapping_set = _get_mapping_set_from_df(
         df=df,
@@ -664,6 +691,7 @@ def from_sssom_dataframe(
     msdf = MappingSetDataFrame.from_mapping_set_document(
         doc, extension_values=pd.DataFrame(extension_values, columns=extension_slots)
     )
+    msdf.metadata.update(_get_set_extension_values(meta or {}, defined_extensions))
     msdf.parse_problems = problems
     return msdf
 
@@ -708,6 +736,10 @@ def from_sssom_json(
 ) -> MappingSetDataFrame:
     """Load a mapping set dataframe from a JSON object.
 
+    Extension slots defined in the ``extension_definitions`` of the set are kept, as metadata
+    for those on the mapping set and as columns for those on mappings. Other non-standard keys,
+    and extension values that are JSON arrays or objects, are discarded with a warning.
+
     :param jsondoc: JSON document
     :param prefix_map: Prefix map
     :param meta: metadata used to augment the metadata existing in the mapping set
@@ -716,7 +748,17 @@ def from_sssom_json(
     """
     converter = ensure_converter(prefix_map)
 
-    mapping_set = cast(MappingSet, JSONLoader().load(source=jsondoc, target_class=MappingSet))
+    # The loader removes empty values and JSON-LD keys from a dictionary in place
+    data = cast(
+        Dict[str, Any],
+        JSONLoader().load_as_dict(copy.deepcopy(jsondoc) if isinstance(jsondoc, dict) else jsondoc),
+    )
+    set_metadata = dict(ChainMap({k: v for k, v in data.items() if k != "mappings"}, meta or {}))
+    defined_extensions = _get_defined_extensions(set_metadata, converter)
+    set_extension_values = _get_set_extension_values(set_metadata, defined_extensions)
+    extension_values = _pop_json_extensions(data, defined_extensions)
+
+    mapping_set = cast(MappingSet, JSONLoader().load(source=data, target_class=MappingSet))
 
     # The priority order for combining metadata is:
     #  1. Metadata appearing in the SSSOM document
@@ -734,7 +776,82 @@ def from_sssom_json(
 
     _set_metadata_in_mapping_set(mapping_set, metadata=combine_meta, overwrite=False)
     mapping_set_document = MappingSetDocument(mapping_set=mapping_set, converter=converter)
-    return to_mapping_set_dataframe(mapping_set_document)
+    extension_slots = [
+        slot for slot in defined_extensions if any(slot in values for values in extension_values)
+    ]
+    msdf = MappingSetDataFrame.from_mapping_set_document(
+        mapping_set_document,
+        extension_values=pd.DataFrame(extension_values, columns=extension_slots),
+    )
+    if EXTENSION_DEFINITIONS in msdf.metadata:
+        # Plain dictionaries, as read from SSSOM/TSV, rather than ExtensionDefinition objects
+        msdf.metadata[EXTENSION_DEFINITIONS] = copy.deepcopy(set_metadata[EXTENSION_DEFINITIONS])
+    msdf.metadata.update(set_extension_values)
+    return msdf
+
+
+def _pop_json_extensions(
+    data: Dict[str, Any], extension_slots: typing.Collection[str]
+) -> List[Dict[str, str]]:
+    """Remove the non-standard keys from a SSSOM/JSON mapping set and from its mappings.
+
+    Undefined keys, and values of extension slots that are JSON arrays or objects, are discarded
+    with a warning.
+
+    :param data: A SSSOM/JSON mapping set, without JSON-LD keys. It is changed in place.
+    :param extension_slots: The slot names of the defined extensions.
+
+    :returns: The values of the extension slots of each mapping, in their SSSOM/TSV form, in the
+        order of the mappings.
+    """
+    schema = _get_sssom_schema_object()
+    for key in [key for key in data if key not in schema.mapping_set_slots]:
+        if key not in extension_slots:
+            logging.warning(
+                f"Key '{key}' of the mapping set was discarded: it is neither a standard SSSOM "
+                f"slot nor an extension defined in {EXTENSION_DEFINITIONS}"
+            )
+        del data[key]
+
+    mapping_slots = set(schema.mapping_slots)
+    undefined: Counter[str] = Counter()
+    composite: Counter[str] = Counter()
+    extension_values: List[Dict[str, str]] = []
+    mappings = data.get("mappings")
+    if not isinstance(mappings, list):
+        return extension_values
+    # The loader drops empty mappings, so drop those that only had non-standard keys here, to
+    # keep the extension values in line with the mappings
+    kept_mappings = []
+    for mapping in mappings:
+        if not isinstance(mapping, dict):
+            kept_mappings.append(mapping)
+            extension_values.append({})
+            continue
+        values: Dict[str, str] = {}
+        for key in [key for key in mapping if key not in mapping_slots]:
+            value = mapping.pop(key)
+            if key not in extension_slots:
+                undefined[key] += 1
+            elif _is_composite_value(value):
+                composite[key] += 1
+            else:
+                values[key] = _format_extension_value(value)
+        if mapping:
+            kept_mappings.append(mapping)
+            extension_values.append(values)
+    data["mappings"] = kept_mappings
+    for key, count in undefined.items():
+        logging.warning(
+            f"Key '{key}' was discarded from {count} mapping(s): it is neither a standard SSSOM "
+            f"slot nor an extension defined in {EXTENSION_DEFINITIONS}"
+        )
+    for key, count in composite.items():
+        logging.warning(
+            f"Extension slot '{key}' was discarded from {count} mapping(s): its value is not a "
+            f"single value"
+        )
+    return extension_values
 
 
 def from_alignment_minidom(
@@ -1038,14 +1155,21 @@ def _cell_element_values(
 
 
 def to_mapping_set_document(
-    msdf: MappingSetDataFrame, *, warn_extensions: bool = False
+    msdf: MappingSetDataFrame,
+    *,
+    warn_extensions: bool = False,
+    extension_values: Optional[List[Dict[str, str]]] = None,
 ) -> MappingSetDocument:
     """Convert a MappingSetDataFrame to a MappingSetDocument.
 
     :param msdf: A mapping set dataframe
-    :param warn_extensions: A mapping set document cannot hold extension slots, so they are left
-        out. If true, log a warning for each of them, otherwise a debug message. Callers whose
-        output loses the extension values, such as the SSSOM/JSON writer, should set it.
+    :param warn_extensions: Mapping objects cannot hold extension slots, so they are left out,
+        unless ``extension_values`` is given. If true, log a warning for each of them, otherwise
+        a debug message. Callers whose output loses the extension values, such as the JSON
+        schema validation, should set it.
+    :param extension_values: If given, the values of the mapping-level extension slots of each
+        mapping in the document are appended to it, as a dictionary from slot name to value in
+        its SSSOM/TSV form, in the order of the mappings.
 
     :returns: A mapping set document
     """
@@ -1053,7 +1177,8 @@ def to_mapping_set_document(
     ms = _get_mapping_set_from_df(
         df=msdf.df,
         meta=msdf.metadata,
-        extension_slots=extension_slots,
+        extension_slots=[slot for slot in extension_slots if slot in msdf.df.columns],
+        extension_values=extension_values,
         extension_log_level=_logging.WARNING if warn_extensions else _logging.DEBUG,
     )
     return MappingSetDocument(mapping_set=ms, converter=msdf.converter)

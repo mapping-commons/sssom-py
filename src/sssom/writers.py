@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging as _logging
+import re
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -33,9 +35,19 @@ from sssom_schema import slots
 
 from sssom.validators import check_all_prefixes_in_curie_map
 
-from .constants import CURIE_MAP, PREDICATE_MODIFIER_NOT, SSSOM_URI_PREFIX, PathOrIO
+from .constants import (
+    CURIE_MAP,
+    PREDICATE_MODIFIER_NOT,
+    SSSOM_URI_PREFIX,
+    XSD_NAMESPACE,
+    PathOrIO,
+)
 from .context import _load_sssom_context
-from .parsers import to_mapping_set_document
+from .parsers import (
+    _format_extension_value,
+    _get_set_extension_values,
+    to_mapping_set_document,
+)
 from .rdf_internal import MappingSetRDFConverter
 from .util import (
     RDF_FORMATS,
@@ -43,6 +55,7 @@ from .util import (
     URI_SSSOM_MAPPINGS,
     MappingSetDataFrame,
     _get_defined_extensions,
+    _get_extension_type_hints,
     get_file_extension,
     invert_mappings,
     sort_df_rows_columns,
@@ -598,12 +611,91 @@ def _update_sssom_context_with_prefixmap(converter: Converter) -> dict[str, Any]
 
 
 def to_json(msdf: MappingSetDataFrame) -> JsonObj:
-    """Convert a mapping set dataframe to a JSON object."""
-    doc = to_mapping_set_document(msdf, warn_extensions=True)
+    """Convert a mapping set dataframe to a JSON object.
+
+    Values of defined extension slots are written on the mapping set and on the mappings, as JSON
+    booleans, integers or numbers when their type hint is ``xsd:boolean``, ``xsd:integer``,
+    ``xsd:double`` or ``xsd:float``, and as strings otherwise, see
+    https://mapping-commons.github.io/sssom/spec-formats-json/#non-standard-slots.
+    """
+    extension_values: List[Dict[str, str]] = []
+    doc = to_mapping_set_document(msdf, extension_values=extension_values)
     context = _update_sssom_context_with_prefixmap(doc.converter)
     data = JSONDumper().dumps(doc.mapping_set, contexts=json.dumps(context))
     json_obj = json.loads(data)
+    _add_json_extension_values(json_obj, msdf, extension_values)
     return json_obj
+
+
+_INTEGER_RE = re.compile(r"[+-]?[0-9]+")
+_DOUBLE_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+
+
+def _get_json_extension_value(value: Any, type_hint: str) -> Union[str, bool, int, float]:
+    """Turn the value of an extension slot into its SSSOM/JSON form.
+
+    :param value: The value, in its SSSOM/TSV form or as a Python value
+    :param type_hint: The type hint of the extension, as an IRI
+
+    :returns: The value as a JSON boolean, integer or number if the type hint asks for it, as a
+        string otherwise
+    :raises ValueError: if the value is not valid for its type hint
+    """
+    text = _format_extension_value(value)
+    if type_hint == XSD_NAMESPACE + "boolean":
+        if text.strip() in ("true", "1"):
+            return True
+        if text.strip() in ("false", "0"):
+            return False
+        raise ValueError(text)
+    if type_hint == XSD_NAMESPACE + "integer":
+        if _INTEGER_RE.fullmatch(text.strip()):
+            return int(text)
+        raise ValueError(text)
+    if type_hint in (XSD_NAMESPACE + "double", XSD_NAMESPACE + "float"):
+        # INF and NaN are valid xsd:double values, but JSON numbers cannot hold them
+        if _DOUBLE_RE.fullmatch(text.strip()):
+            return float(text)
+        raise ValueError(text)
+    return text
+
+
+def _add_json_extension_values(
+    json_obj: Dict[str, Any], msdf: MappingSetDataFrame, extension_values: List[Dict[str, str]]
+) -> None:
+    """Add the values of the defined extension slots to a SSSOM/JSON mapping set.
+
+    :param json_obj: The SSSOM/JSON mapping set, changed in place
+    :param msdf: The mapping set dataframe it comes from, which holds the values of the
+        set-level extension slots in its metadata
+    :param extension_values: The values of the mapping-level extension slots of each mapping,
+        in the order of the mappings in ``json_obj``
+    """
+    type_hints = _get_extension_type_hints(msdf.metadata, msdf.converter)
+    invalid: Counter[str] = Counter()
+
+    def _convert(slot: str, value: Any) -> Union[str, bool, int, float]:
+        try:
+            return _get_json_extension_value(value, type_hints[slot])
+        except ValueError:
+            invalid[slot] += 1
+            return _format_extension_value(value)
+
+    # The JSON dumper wrote the set-level values as they are in the metadata, if at all
+    set_values = _get_set_extension_values(msdf.metadata, type_hints)
+    for slot in type_hints:
+        if slot in set_values:
+            json_obj[slot] = _convert(slot, set_values[slot])
+        else:
+            json_obj.pop(slot, None)
+    for mapping, values in zip(json_obj.get("mappings", []), extension_values):
+        for slot, value in values.items():
+            mapping[slot] = _convert(slot, value)
+    for slot, count in invalid.items():
+        logging.warning(
+            f"Extension slot '{slot}' has {count} value(s) that are not valid for its type hint "
+            f"{type_hints[slot]}: they are written as strings"
+        )
 
 
 def to_ontoportal_json(msdf: MappingSetDataFrame) -> List[Dict[str, Any]]:

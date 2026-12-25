@@ -44,6 +44,7 @@ from .constants import (
     COMMENT,
     CONFIDENCE,
     EXTENSION_DEFAULT_PROPERTY_PREFIX,
+    EXTENSION_DEFAULT_TYPE_HINT,
     EXTENSION_DEFINITIONS,
     EXTENSION_PROPERTY,
     EXTENSION_SLOT_NAME,
@@ -78,6 +79,7 @@ from .constants import (
     SUBJECT_LABEL,
     SUBJECT_SOURCE,
     UNKNOWN_IRI,
+    XSD_NAMESPACE,
     MetadataType,
     PathOrIO,
     SSSOMSchemaView,
@@ -1536,8 +1538,13 @@ def get_prefixes_used_in_metadata(meta: MetadataType) -> Set[str]:
 
 
 #: Prefixes the SSSOM specification declares built-in but that are not in
-#: SSSOM_BUILT_IN_PREFIXES yet. Type hints of extension definitions use them.
-_EXTENSION_EXTRA_BUILT_IN_PREFIXES = {"xsd", "linkml"}
+#: SSSOM_BUILT_IN_PREFIXES yet, with their namespaces. Type hints of extension
+#: definitions use them.
+_EXTENSION_BUILT_IN_NAMESPACES = {
+    "xsd": XSD_NAMESPACE,
+    "linkml": "https://w3id.org/linkml/",
+}
+_EXTENSION_EXTRA_BUILT_IN_PREFIXES = set(_EXTENSION_BUILT_IN_NAMESPACES)
 
 
 def _is_resolvable_reference(value: Any, converter: Optional[Converter]) -> bool:
@@ -1596,12 +1603,53 @@ def _get_defined_extensions(
         the property. A property given as a CURIE is expanded when the converter knows its
         prefix. A definition without a property gets the default one the specification gives.
     """
+    return {
+        slot_name: prop
+        for slot_name, (prop, _) in _get_valid_extension_definitions(
+            metadata, converter, warn=warn
+        ).items()
+    }
+
+
+def _get_extension_type_hints(
+    metadata: MetadataType, converter: Optional[Converter] = None
+) -> Dict[str, str]:
+    """Get the type hints of the valid extension definitions of a mapping set.
+
+    :param metadata: The metadata of a mapping set
+    :param converter: Used to expand type hints given as CURIEs
+
+    :returns: A dictionary from the slot name of each valid definition to its type hint, as an
+        IRI, in the order of :func:`_get_defined_extensions`. A definition without a type hint
+        gets ``xsd:string``, the default the specification gives. A type hint that cannot be
+        expanded is returned as it is.
+    """
+    rv: Dict[str, str] = {}
+    for slot_name, (_, type_hint) in _get_valid_extension_definitions(
+        metadata, converter, warn=False
+    ).items():
+        if type_hint is None:
+            rv[slot_name] = EXTENSION_DEFAULT_TYPE_HINT
+        elif _is_iri(type_hint):
+            rv[slot_name] = type_hint
+        elif get_prefix_from_curie(type_hint) in _EXTENSION_BUILT_IN_NAMESPACES:
+            prefix, identifier = type_hint.split(":", 1)
+            rv[slot_name] = _EXTENSION_BUILT_IN_NAMESPACES[prefix] + identifier
+        else:
+            rv[slot_name] = (converter.expand(type_hint) if converter else None) or type_hint
+    return rv
+
+
+def _get_valid_extension_definitions(
+    metadata: MetadataType, converter: Optional[Converter], *, warn: bool
+) -> Dict[str, Tuple[str, Optional[str]]]:
+    """Get the property and type hint of each valid extension definition, see :func:`_get_defined_extensions`."""
     definitions = metadata.get(EXTENSION_DEFINITIONS) or []
     log = logging.warning if warn else logging.debug
     if not isinstance(definitions, list):
         log(f"Ignoring {EXTENSION_DEFINITIONS}: it is not a list")
         return {}
-    rv: Dict[str, str] = {}
+    rv: Dict[str, Tuple[str, Optional[str]]] = {}
     for definition in definitions:
         problem = _get_extension_definition_problem(definition, converter)
         if not problem:
@@ -1611,13 +1659,13 @@ def _get_defined_extensions(
                 prop = EXTENSION_DEFAULT_PROPERTY_PREFIX + slot_name
             elif converter is not None and not _is_iri(prop):
                 prop = converter.expand(prop) or prop
-            if slot_name in rv or prop in rv.values():
+            if slot_name in rv or prop in (p for p, _ in rv.values()):
                 problem = "another definition has the same slot name or property"
         if problem:
             log(f"Ignoring extension definition {definition!r}: {problem}")
             continue
-        rv[slot_name] = prop
-    return dict(sorted(rv.items(), key=lambda item: item[1]))
+        rv[slot_name] = (prop, definition.get(EXTENSION_TYPE_HINT))
+    return dict(sorted(rv.items(), key=lambda item: item[1][0]))
 
 
 def filter_out_prefixes(

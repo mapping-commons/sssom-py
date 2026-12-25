@@ -824,8 +824,8 @@ class TestUtils(unittest.TestCase):
         msdf11 = parse_sssom_table(f"{data_dir}/sssom11-extensions.sssom.tsv")
 
         # The test set contains non-standard slots, but the parser only
-        # keeps the defined mapping-level ones (ext_fooable). To be able
-        # to test the "strict" enforcing mode, we manually reintroduce
+        # keeps the defined ones (ext_fooable, ext_fooability_scale). To be
+        # able to test the "strict" enforcing mode, we manually reintroduce
         # the other non-standard slots here.
         msdf11.metadata["ext_fooability_scale"] = 79
         msdf11.metadata["ext_undefined"] = "bar"
