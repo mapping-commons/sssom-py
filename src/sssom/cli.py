@@ -746,25 +746,24 @@ def dynamically_generate_sssom_options(
 @output_option
 @dynamically_generate_sssom_options(SSSOM_SV_OBJECT.mapping_slots)
 def filter(input: str, output: TextIO, **kwargs: Any) -> None:
-    """Filter a dataframe by dynamically generating queries based on user input.
+    """Filter mappings by SQL LIKE patterns on their slot values.
+
+    In a pattern, % matches any sequence of characters and _ matches exactly one character.
+    Matching is case-insensitive. A mapping is kept if it matches at least one pattern for each
+    given slot.
 
     e.g. sssom filter --subject_id x:% --subject_id y:% --object_id y:% --object_id z:% tests/data/basic.tsv
 
-    yields the query:
+    keeps the same mappings as the query:
 
     "SELECT * FROM df WHERE (subject_id LIKE 'x:%'  OR subject_id LIKE 'y:%')
      AND (object_id LIKE 'y:%'  OR object_id LIKE 'z:%') " and displays the output.
 
     :param input: DataFrame to be queried over.
     :param output: Output location.
-    :param kwargs: Filter options provided by user which generate queries (e.g.: --subject_id x:%).
+    :param kwargs: Filter options provided by user (e.g.: --subject_id x:%).
     """
-    try:
-        filter_file(input=input, output=output, **kwargs)
-    except ModuleNotFoundError as e:
-        if e.name == "pansql":
-            raise click.ClickException("The filter command requires the pansql optional module.")
-        raise
+    filter_file(input=input, output=output, **kwargs)
 
 
 @main.command()

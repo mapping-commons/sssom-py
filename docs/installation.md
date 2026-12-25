@@ -18,7 +18,7 @@ Some commands require optional dependencies. Install them as needed:
 # For the `partition` and `cliquesummary` commands
 $ pip install sssom[networkx]
 
-# For the `dosql` and `filter` commands
+# For the `dosql` command
 $ pip install sssom[pansql]
 
 # For the `correlations` command
