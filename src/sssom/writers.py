@@ -33,7 +33,16 @@ from sssom_schema import slots
 
 from sssom.validators import check_all_prefixes_in_curie_map
 
-from .constants import CURIE_MAP, PREDICATE_MODIFIER_NOT, SSSOM_URI_PREFIX, PathOrIO
+from .constants import (
+    CURIE_MAP,
+    MAPPING_JUSTIFICATION,
+    OBJECT_ID,
+    PREDICATE_ID,
+    PREDICATE_MODIFIER_NOT,
+    SSSOM_URI_PREFIX,
+    SUBJECT_ID,
+    PathOrIO,
+)
 from .context import _load_sssom_context
 from .parsers import to_mapping_set_document
 from .rdf_internal import MappingSetRDFConverter
@@ -71,6 +80,11 @@ NEGATED_NODES: set[rdflib.Node] = {OBJECT_NOT, LITERAL_NOT}
 
 MSDFWriter = Callable[[MappingSetDataFrame, TextIO], None]
 
+#: The columns of the header line written for a mapping set without mappings. The SSSOM/TSV
+#: format requires a header line, and every column of an empty set is empty, so only the
+#: slots that every mapping has are written. SSSOM-Java writes the same header.
+EMPTY_SET_COLUMNS = [SUBJECT_ID, PREDICATE_ID, OBJECT_ID, MAPPING_JUSTIFICATION]
+
 
 @contextmanager
 def _open_text_writer(xx: PathOrIO) -> Generator[TextIO, None, None]:
@@ -101,10 +115,14 @@ def write_table(
     if sort:
         msdf.df = sort_df_rows_columns(msdf.df)
 
+    df = msdf.df
+    if df.empty:
+        df = pd.DataFrame(columns=EMPTY_SET_COLUMNS)
+
     if embedded_mode:
         lines = yaml.safe_dump(meta, allow_unicode=True).split("\n")
         lines = [f"# {line}" for line in lines if line != ""]
-        s = msdf.df.to_csv(sep=sep, index=False).rstrip("\n")
+        s = df.to_csv(sep=sep, index=False).rstrip("\n")
         lines = lines + [s]
         with _open_text_writer(file) as fh:
             for line in lines:
@@ -116,7 +134,7 @@ def write_table(
             yml_filepath = Path(file.name.replace("tsv", "yaml"))
 
         # Export MSDF as tsv
-        msdf.df.to_csv(file, sep=sep, index=False)
+        df.to_csv(file, sep=sep, index=False)
         with open(yml_filepath, "w") as y:
             yaml.safe_dump(meta, y, allow_unicode=True)
 

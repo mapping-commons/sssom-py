@@ -360,8 +360,8 @@ class MappingSetDataFrame:
             if slot not in self.df.columns:  # Nothing to condense
                 continue
             values = self.df[slot].unique()
-            if len(values) > 1:
-                # Different values across the records, cannot condense
+            if len(values) != 1:
+                # Different values across the records, or no records at all, cannot condense
                 continue
 
             if schema.view.get_slot(slot).multivalued:
