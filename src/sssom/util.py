@@ -32,6 +32,7 @@ import validators
 from curies import Converter, ReferenceTuple
 from curies.w3c import QUALIFIED_CURIE_RE
 from linkml_runtime.linkml_model.types import Uriorcurie
+from linkml_runtime.utils.enumerations import EnumDefinitionImpl
 from sssom_schema import Mapping as SSSOM_Mapping
 from sssom_schema import MappingSet, slots
 from typing_extensions import TypedDict
@@ -1376,8 +1377,17 @@ def _extract_global_metadata(msdoc: MappingSetDocument) -> MetadataType:
         slot = getattr(slots, key).name
         if slot not in ["mappings"] and slot in ms_meta:
             if ms_meta[slot]:
-                meta[key] = ms_meta[slot]
+                meta[key] = _enum_to_text(ms_meta[slot])
     return meta
+
+
+def _enum_to_text(value: Any) -> Any:
+    """Replace LinkML enum values with their text, as the TSV parser gives them."""
+    if isinstance(value, EnumDefinitionImpl):
+        return value.code.text
+    if isinstance(value, list):
+        return [_enum_to_text(v) for v in value]
+    return value
 
 
 # to_mapping_set_document is in parser.py in order to avoid circular import errors

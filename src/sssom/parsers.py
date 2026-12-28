@@ -453,7 +453,7 @@ def parse_sssom_json(
     converter = curies.chain(
         [
             _get_built_in_prefix_map(),
-            Converter.from_jsonld(file_path),
+            _pop_json_prefix_map(jsondoc),
             Converter.from_prefix_map(meta.pop(CURIE_MAP, {})),
             ensure_converter(prefix_map, use_defaults=False),
         ]
@@ -463,6 +463,57 @@ def parse_sssom_json(
     if propagate:
         msdf.propagate()
     return msdf
+
+
+def _pop_json_prefix_map(jsondoc: Dict[str, Any]) -> Converter:
+    """Get the prefixes declared in a SSSOM/JSON document, and remove its curie_map.
+
+    Prefixes are read from the ``curie_map`` slot when it is present. Otherwise, they
+    are read from the ``@context`` object, which is where sssom-py writes them. A
+    document with neither only uses built-in prefixes.
+    """
+    curie_map = _get_json_curie_map(jsondoc.pop(CURIE_MAP, None))
+    context = jsondoc.get("@context")
+    context_map = (
+        Converter.from_jsonld({"@context": context}).bimap if isinstance(context, dict) else {}
+    )
+    if not curie_map:
+        return Converter.from_prefix_map(context_map)
+    for prefix, url in context_map.items():
+        if prefix in curie_map and curie_map[prefix] != url:
+            logging.warning(
+                f"Prefix '{prefix}' is declared as <{curie_map[prefix]}> in the curie_map and "
+                f"as <{url}> in the @context. Using the curie_map."
+            )
+    return Converter.from_prefix_map(curie_map)
+
+
+def _get_json_curie_map(value: Any) -> Dict[str, str]:
+    """Read a curie_map from SSSOM/JSON in the plain or the verbose form."""
+    if not value:
+        return {}
+    if isinstance(value, list):
+        entries = [
+            (entry.get("prefix_name") if isinstance(entry, dict) else None, entry)
+            for entry in value
+        ]
+    elif isinstance(value, dict):
+        entries = list(value.items())
+    else:
+        raise ValueError(f"Invalid curie_map in SSSOM/JSON: {value!r}")
+    curie_map = {}
+    for prefix, url in entries:
+        if isinstance(url, dict):
+            if "prefix_name" in url and url["prefix_name"] != prefix:
+                raise ValueError(
+                    f"Invalid curie_map in SSSOM/JSON: entry '{prefix}' has prefix_name "
+                    f"'{url['prefix_name']}'"
+                )
+            url = url.get("prefix_url")
+        if not isinstance(prefix, str) or not isinstance(url, str):
+            raise ValueError(f"Invalid curie_map entry in SSSOM/JSON: {prefix!r}: {url!r}")
+        curie_map[prefix] = url
+    return curie_map
 
 
 # Import methods from external file formats
