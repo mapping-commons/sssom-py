@@ -326,31 +326,56 @@ def run_sql_query(
     return new_msdf
 
 
+def _like_to_regex(patterns: Iterable[str]) -> re.Pattern[str]:
+    """Compile SQL ``LIKE`` patterns into one regular expression that matches any of them.
+
+    The patterns follow the semantics of SQLite's ``LIKE`` operator: ``%`` matches any
+    sequence of characters (including none), ``_`` matches exactly one character, all other
+    characters match literally, and ASCII letters match case-insensitively.
+
+    :param patterns: SQL ``LIKE`` patterns, e.g. ``["HP:%", "MP:%"]``.
+    :returns: A compiled regular expression, to be used with :meth:`re.Pattern.fullmatch`.
+    """
+    regex = "|".join(
+        "(?:"
+        + "".join(
+            ".*" if char == "%" else "." if char == "_" else re.escape(char) for char in pattern
+        )
+        + ")"
+        for pattern in patterns
+    )
+    return re.compile(regex, re.IGNORECASE | re.ASCII | re.DOTALL)
+
+
 def filter_file(input: str, output: Optional[TextIO] = None, **kwargs: Any) -> MappingSetDataFrame:
-    """Filter a dataframe by dynamically generating queries based on user input.
+    """Filter the mappings of a SSSOM file by patterns on their slot values.
+
+    Each keyword argument names a column and gives one or more SQL ``LIKE`` patterns
+    (``%`` matches any sequence of characters, ``_`` exactly one character, matching is
+    case-insensitive for ASCII letters). A mapping is kept if, for every given column, its value
+    matches at least one of the patterns for that column.
 
     e.g. sssom filter --subject_id x:% --subject_id y:% --object_id y:% --object_id z:%
     tests/data/basic.tsv
 
-    yields the query:
+    keeps the same mappings as the query:
 
     "SELECT * FROM df WHERE (subject_id LIKE 'x:%' OR subject_id LIKE 'y:%')
-        AND (object_id LIKE 'y:%' OR object_id LIKE 'z:%') " and displays the output.
+        AND (object_id LIKE 'y:%' OR object_id LIKE 'z:%') "
 
-    :param input: DataFrame to be queried over.
+    :param input: Path to the SSSOM file to filter.
     :param output: Output location.
-    :param kwargs: Filter options provided by user which generate queries (e.g.: --subject_id x:%).
+    :param kwargs: Filter options provided by user (e.g.: subject_id=("x:%",)).
 
     :returns: Filtered MappingSetDataFrame object.
 
     :raises ValueError: If parameter provided is invalid.
     """
     params = {k: v for k, v in kwargs.items() if v}
-    query = "SELECT * FROM df WHERE ("
-    multiple_params = True if len(params) > 1 else False
 
     # Check if all params are legit
-    input_df: pd.DataFrame = parse_sssom_table(input).df
+    msdf = parse_sssom_table(input)
+    input_df: pd.DataFrame = msdf.df
     if not input_df.empty and len(input_df.columns) > 0:
         column_list = list(input_df.columns)
     else:
@@ -360,19 +385,25 @@ def filter_file(input: str, output: Optional[TextIO] = None, **kwargs: Any) -> M
         invalids = [p for p in params if p not in column_list]
         raise ValueError(f"The params are invalid: {invalids}")
 
-    for idx, (k, v) in enumerate(params.items(), start=1):
-        query += k + " LIKE '" + v[0] + "' "
-        if len(v) > 1:
-            for idx2, exp in enumerate(v[1:]):
-                query += " OR "
-                query += k + " LIKE '" + exp + "'"
-                if idx2 + 1 == len(v) - 1:
-                    query += ") "
-        else:
-            query += ") "
-        if multiple_params and idx != len(params):
-            query += " AND ("
-    return run_sql_query(query=query, inputs=[input], output=output)
+    mask = pd.Series(True, index=input_df.index)
+    for column, patterns in params.items():
+        regex = _like_to_regex(patterns)
+        values = input_df[column]
+        matched = pd.Series(
+            [regex.fullmatch(str(value)) is not None for value in values], index=values.index
+        )
+        # Like in SQL, an empty value matches no pattern
+        mask &= values.notna() & matched
+
+    msdf.clean_context()
+    new_msdf = MappingSetDataFrame.with_converter(
+        df=input_df[mask].reset_index(drop=True),
+        converter=msdf.converter,
+        metadata=msdf.metadata,
+    )
+    if output is not None:
+        write_table(new_msdf, output)
+    return new_msdf
 
 
 def annotate_file(

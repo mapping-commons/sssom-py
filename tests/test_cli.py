@@ -72,7 +72,7 @@ class SSSOMCLITestSuite(unittest.TestCase):
                     self.run_reconcile_prefix(runner, test)
                     if importlib.util.find_spec("pansql"):
                         self.run_dosql(runner, test)
-                        self.run_filter(runner, test)
+                    self.run_filter(runner, test)
                     self.run_sort_rows_columns(runner, test)
                     self.run_annotate(runner, test)
                     self.run_remove(runner, test)
