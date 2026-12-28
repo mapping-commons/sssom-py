@@ -4,9 +4,11 @@ import io
 import json
 import math
 import os
+import threading
 import unittest
 from collections import ChainMap
 from datetime import date
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -15,6 +17,7 @@ from xml.dom import minidom
 
 import numpy as np
 import pandas as pd
+import requests
 import yaml
 from curies import Converter
 from rdflib import Graph
@@ -71,15 +74,88 @@ def assert_dict_contains(
             test.assertEqual(v, actual_values[k])
 
 
+class _TestDataRequestHandler(SimpleHTTPRequestHandler):
+    """Serve files from the test data directory, plus a few canned error responses."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, directory=str(test_data_dir), **kwargs)
+
+    def do_GET(self) -> None:  # noqa: N802
+        """Answer a GET request."""
+        if self.path == "/rate-limited.tsv":
+            self.send_error(429, "Too Many Requests")
+        elif self.path == "/error-page.tsv":
+            body = (
+                b"<!DOCTYPE html>\n<html>\n<body>\n<p>Something went wrong</p>\n</body>\n</html>\n"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            super().do_GET()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output quiet."""
+
+
+class TestParseFromURL(unittest.TestCase):
+    """Test parsing from a URL, against a local HTTP server so the tests do not need the network."""
+
+    server: ThreadingHTTPServer
+    thread: threading.Thread
+    base_url: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Start a local HTTP server on a free port."""
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _TestDataRequestHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        host, port = cls.server.server_address[:2]
+        cls.base_url = f"http://{host!s}:{port}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        """Stop the local HTTP server."""
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def test_parse_sssom_dataframe_from_url(self) -> None:
+        """Test parsing a TSV from a URL."""
+        url = f"{self.base_url}/basic.tsv"
+        msdf = parse_sssom_table(url)
+        output_path = os.path.join(test_out_dir, "test_parse_sssom_dataframe_url.tsv")
+        with open(output_path, "w") as file:
+            write_table(msdf, file)
+        self.assertEqual(
+            len(msdf.df),
+            141,
+            f"{url} has the wrong number of mappings.",
+        )
+
+    def test_parse_url_http_error(self) -> None:
+        """Test that an HTTP error status raises instead of being parsed as a table."""
+        with self.assertRaises(requests.HTTPError) as context:
+            parse_sssom_table(f"{self.base_url}/rate-limited.tsv")
+        self.assertIn("429", str(context.exception))
+
+    def test_parse_url_html_body(self) -> None:
+        """Test that a URL returning an HTML page raises instead of giving an empty mapping set."""
+        with self.assertRaises(ValueError) as context:
+            parse_sssom_table(f"{self.base_url}/error-page.tsv")
+        message = str(context.exception)
+        self.assertIn("SSSOM", message)
+        self.assertIn("/error-page.tsv", message)
+
+
 class TestParse(unittest.TestCase):
     """A test case for parser functionality."""
 
     def setUp(self) -> None:
         """Set up the test case."""
-        # TODO: change back to the commented url.
-        self.df_url = (
-            "https://raw.githubusercontent.com/mapping-commons/sssom-py/master/tests/data/basic.tsv"
-        )
         self.rdf_graph_file = f"{test_data_dir}/basic.sssom.rdf"
         self.rdf_graph = Graph()
         self.rdf_graph.parse(self.rdf_graph_file, format="ttl")
@@ -138,17 +214,28 @@ class TestParse(unittest.TestCase):
             f"{input_path} has the wrong number of mappings.",
         )
 
-    def test_parse_sssom_dataframe_from_url(self) -> None:
-        """Test parsing a TSV from a URL."""
-        msdf = parse_sssom_table(self.df_url)
-        output_path = os.path.join(test_out_dir, "test_parse_sssom_dataframe_url.tsv")
-        with open(output_path, "w") as file:
-            write_table(msdf, file)
-        self.assertEqual(
-            len(msdf.df),
-            141,
-            f"{self.df_url} has the wrong number of mappings.",
+    def test_parse_sssom_dataframe_not_sssom(self) -> None:
+        """Test that a table without any SSSOM column is rejected instead of parsed as empty."""
+        bodies = {
+            "plain text": "429: Too Many Requests\nPlease slow down\n",
+            # the body in the failing CI run started with a blank line
+            "blank first line": "\n<!DOCTYPE html>\n<html>\n<p>Rate limited</p>\n</html>\n",
+        }
+        for name, body in bodies.items():
+            with self.subTest(name=name), self.assertRaises(ValueError) as context:
+                parse_sssom_table(io.StringIO(body))
+            self.assertIn("does not look like an SSSOM table", str(context.exception))
+
+    def test_parse_sssom_dataframe_header_only(self) -> None:
+        """Test that a table with SSSOM columns but no rows still parses as an empty set."""
+        stream = io.StringIO(
+            "# mapping_set_id: https://example.org/empty\n"
+            "# license: https://creativecommons.org/publicdomain/zero/1.0/\n"
+            "subject_id\tpredicate_id\tobject_id\tmapping_justification\n"
         )
+        msdf = parse_sssom_table(stream, sep="\t")
+        self.assertEqual(0, len(msdf.df))
+        self.assertEqual("https://example.org/empty", msdf.metadata[MAPPING_SET_ID])
 
     def test_parse_obographs(self) -> None:
         """Test parsing OBO Graph JSON."""

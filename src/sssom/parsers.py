@@ -115,7 +115,10 @@ def _open_input(p: PathOrIO) -> TextIO:
 
     if isinstance(p, str) and (p.startswith("http://") or p.startswith("https://")):
         # It's a URL
-        data = requests.get(p, timeout=30).content
+        response = requests.get(p, timeout=30)
+        # Don't parse an error page (e.g., 404 or 429) as if it were the requested file
+        response.raise_for_status()
+        data = response.content
         # TODO handle gzipped remote content
         return io.StringIO(data.decode("utf-8"))
 
@@ -172,6 +175,7 @@ def _read_pandas_and_metadata(
     # The first line that doesn't start with a # is assumed
     # to be the header, so we split it with the inferred separator
     names = line.strip().split(sep)
+    _raise_for_non_sssom_header(file_path, line, names, stream)
 
     try:
         # pandas can keep going and read from the same stream that we already have
@@ -191,6 +195,49 @@ def _read_pandas_and_metadata(
         df.fillna("", inplace=True)
 
     return df, sssom_metadata
+
+
+def _raise_for_non_sssom_header(
+    file_path: Union[str, Path, TextIO], line: str, names: List[str], stream: TextIO
+) -> None:
+    """Raise an error if the header row of a table does not contain a single SSSOM slot.
+
+    Without this check, a file that is not SSSOM at all (for example, an HTML error page
+    returned by a server) is read as a table whose rows are all dropped as not well-formed,
+    which gives an empty mapping set instead of an error.
+
+    An input that is empty after the metadata block is still accepted.
+
+    :param file_path: The file path, URL or stream the table is read from
+    :param line: The header row, as read from the stream
+    :param names: The column names split from the header row
+    :param stream: The stream, positioned after the header row
+
+    :raises ValueError: If the header row contains no SSSOM slot
+    """
+    schema = _get_sssom_schema_object()
+    known_slots = {*schema.mapping_slots, *schema.mapping_set_slots}
+    if known_slots.intersection(names):
+        return
+    if not line.strip():
+        # A blank header row is only fine if nothing follows it
+        if not stream.seekable():
+            return
+        position = stream.tell()
+        rest = stream.read()
+        stream.seek(position)
+        if not rest.strip():
+            return
+    source = (
+        "" if not isinstance(file_path, (str, Path)) or "\n" in str(file_path) else f" {file_path}"
+    )
+    header = line.strip()
+    if len(header) > 100:
+        header = header[:100] + "..."
+    raise ValueError(
+        f"The input{source} does not look like an SSSOM table: its header row ({header!r}) "
+        f"does not contain any SSSOM slot, such as {SUBJECT_ID} or {OBJECT_ID}."
+    )
 
 
 EXTENSION_TO_SEP: dict[ExtensionLiteral, str] = {"tsv": "\t", "csv": ","}
