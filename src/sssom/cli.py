@@ -42,6 +42,7 @@ from .rdf_util import rewire_graph
 from .sparql_util import EndpointConfig, query_mappings
 from .util import (
     MappingSetDataFrame,
+    _get_defined_extensions,
     compare_dataframes,
     dataframe_to_ptable,
     filter_redundant_rows,
@@ -716,7 +717,10 @@ def reconcile_prefixes(input: str, reconcile_prefix_file: Path, output: TextIO) 
 def sort(input: str, output: TextIO, by_columns: bool, by_rows: bool) -> None:
     """Sort DataFrame columns canonically."""
     msdf = parse_sssom_table(input)
-    msdf.df = sort_df_rows_columns(msdf.df, by_columns, by_rows)
+    extension_slots = _get_defined_extensions(msdf.metadata, msdf.converter, warn=False)
+    msdf.df = sort_df_rows_columns(
+        msdf.df, by_columns, by_rows, extension_slots=list(extension_slots)
+    )
     write_table(msdf, output)
 
 
