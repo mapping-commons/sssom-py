@@ -7,6 +7,7 @@ import os
 import unittest
 from pathlib import Path
 from typing import Any, Dict
+from unittest import mock
 
 import curies
 import pandas as pd
@@ -57,6 +58,19 @@ class TestWrite(unittest.TestCase):
             self.mapping_count,
             f"{tmp_path} has the wrong number of mappings.",
         )
+
+    def test_write_sssom_table_line_endings(self) -> None:
+        r"""Test that the TSV section uses the same line endings as the metadata block.
+
+        pandas ends rows with ``os.linesep``, which is ``\r\n`` on Windows. Written through
+        a text handle, that became ``\r\r\n``, so every row was followed by an empty line.
+        """
+        buffer = io.StringIO()
+        with mock.patch("os.linesep", "\r\n"):
+            write_table(self.msdf, buffer)
+        text = buffer.getvalue()
+        self.assertNotIn("\r", text)
+        self.assertNotIn("", text.split("\n")[:-1])
 
     def test_write_sssom_rdf(self) -> None:
         """Test writing as RDF."""

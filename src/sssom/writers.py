@@ -122,7 +122,9 @@ def write_table(
     if embedded_mode:
         lines = yaml.safe_dump(meta, allow_unicode=True).split("\n")
         lines = [f"# {line}" for line in lines if line != ""]
-        s = df.to_csv(sep=sep, index=False).rstrip("\n")
+        # pandas ends rows with os.linesep by default. The text handle translates "\n" itself,
+        # so "\r\n" from pandas would be written as "\r\r\n" on Windows.
+        s = df.to_csv(sep=sep, index=False, lineterminator="\n").rstrip("\n")
         lines = lines + [s]
         with _open_text_writer(file) as fh:
             for line in lines:
