@@ -1,6 +1,7 @@
 """Tests for the command line interface."""
 
 import importlib.util
+import json
 import os
 import subprocess  # noqa
 import unittest
@@ -133,6 +134,36 @@ class SSSOMCLITestSuite(unittest.TestCase):
         )
         self.assertEqual(1, result.exit_code)
         self.assertIn("Error: Your mapping set has 12 validation errors", result.output)
+
+    def test_parse_obographs_without_mappings(self) -> None:
+        """Test that an ontology without xrefs gives a set with a header line."""
+        graph = {
+            "id": "http://purl.obolibrary.org/obo/test.owl",
+            "nodes": [
+                {"id": "http://purl.obolibrary.org/obo/TEST_0000001", "lbl": "a", "type": "CLASS"}
+            ],
+            "edges": [],
+        }
+        input_path = Path(test_out_dir) / "no_xrefs.obographs.json"
+        input_path.write_text(json.dumps({"graphs": [graph]}))
+        output_path = Path(test_out_dir) / "no_xrefs.sssom.tsv"
+        result = CliRunner().invoke(
+            parse,
+            [
+                input_path.as_posix(),
+                "--input-format",
+                "obographs-json",
+                "--output",
+                output_path.as_posix(),
+            ],
+        )
+        self.run_successful(result, "parse")
+        tsv_section = [
+            line for line in output_path.read_text().splitlines() if not line.startswith("#")
+        ]
+        self.assertEqual(
+            ["subject_id\tpredicate_id\tobject_id\tmapping_justification"], tsv_section
+        )
 
     def run_successful(self, result: Result, obj: Any) -> None:
         """Check the test result is successful."""

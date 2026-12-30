@@ -1,10 +1,13 @@
 """Tests for SSSOM writers."""
 
 import importlib.util
+import io
 import json
 import os
 import unittest
+from pathlib import Path
 from typing import Any, Dict
+from unittest import mock
 
 import curies
 import pandas as pd
@@ -55,6 +58,19 @@ class TestWrite(unittest.TestCase):
             self.mapping_count,
             f"{tmp_path} has the wrong number of mappings.",
         )
+
+    def test_write_sssom_table_line_endings(self) -> None:
+        r"""Test that the TSV section uses the same line endings as the metadata block.
+
+        pandas ends rows with ``os.linesep``, which is ``\r\n`` on Windows. Written through
+        a text handle, that became ``\r\r\n``, so every row was followed by an empty line.
+        """
+        buffer = io.StringIO()
+        with mock.patch("os.linesep", "\r\n"):
+            write_table(self.msdf, buffer)
+        text = buffer.getvalue()
+        self.assertNotIn("\r", text)
+        self.assertNotIn("", text.split("\n")[:-1])
 
     def test_write_sssom_rdf(self) -> None:
         """Test writing as RDF."""
@@ -234,3 +250,62 @@ class TestWrite(unittest.TestCase):
         self.assertEqual(
             "https://uts.nlm.nih.gov/uts/umls/concept/C1863204", results[0]["o"]["value"]
         )
+
+
+EMPTY_SET_HEADER = "\t".join([SUBJECT_ID, PREDICATE_ID, OBJECT_ID, MAPPING_JUSTIFICATION])
+EMPTY_SET_METADATA = {
+    "mapping_set_id": "https://example.org/empty.sssom.tsv",
+    "license": "https://w3id.org/sssom/license/unspecified",
+}
+
+
+class TestWriteEmptySet(unittest.TestCase):
+    """Writing a mapping set that has no mappings."""
+
+    def write(self, msdf: MappingSetDataFrame, **kwargs: Any) -> str:
+        """Write the set as SSSOM/TSV and return the text."""
+        buffer = io.StringIO()
+        write_table(msdf, buffer, **kwargs)
+        return buffer.getvalue()
+
+    def assert_header_only(self, text: str) -> None:
+        """Check that the TSV section is a header line and nothing else."""
+        lines = text.splitlines()
+        self.assertTrue(lines, "nothing was written")
+        tsv_section = [line for line in lines if not line.startswith("#")]
+        self.assertEqual([EMPTY_SET_HEADER], tsv_section)
+        self.assertTrue(text.endswith("\n"))
+
+    def test_without_columns(self) -> None:
+        """An empty dataframe without columns gets the metadata block and a header."""
+        msdf = MappingSetDataFrame(df=pd.DataFrame(), metadata=dict(EMPTY_SET_METADATA))
+        text = self.write(msdf)
+        self.assertIn("# mapping_set_id: https://example.org/empty.sssom.tsv\n", text)
+        self.assert_header_only(text)
+
+    def test_from_no_mappings(self) -> None:
+        """A set built from an empty list of mappings gets a header."""
+        msdf = MappingSetDataFrame.from_mappings([], metadata=dict(EMPTY_SET_METADATA))
+        self.assert_header_only(self.write(msdf))
+
+    def test_with_columns(self) -> None:
+        """An empty dataframe with columns, some of them propagatable, gets the same header."""
+        columns = [SUBJECT_ID, SUBJECT_LABEL, PREDICATE_ID, OBJECT_ID, "mapping_tool"]
+        msdf = MappingSetDataFrame(df=pd.DataFrame(columns=columns))
+        self.assert_header_only(self.write(msdf))
+        self.assert_header_only(self.write(msdf, sort=True))
+
+    def test_external_metadata(self) -> None:
+        """In external metadata mode, the TSV file holds the header line."""
+        path = Path(test_out_dir) / "test_write_empty_set_external.sssom.tsv"
+        msdf = MappingSetDataFrame(df=pd.DataFrame(), metadata=dict(EMPTY_SET_METADATA))
+        write_table(msdf, path, embedded_mode=False)
+        self.assertEqual(EMPTY_SET_HEADER + "\n", path.read_text())
+
+    def test_round_trip(self) -> None:
+        """The written set parses back as an empty set with its metadata."""
+        msdf = MappingSetDataFrame(df=pd.DataFrame(), metadata=dict(EMPTY_SET_METADATA))
+        parsed = parse_sssom_table(io.StringIO(self.write(msdf)))
+        self.assertEqual(0, len(parsed.df))
+        self.assertEqual(EMPTY_SET_METADATA["mapping_set_id"], parsed.metadata["mapping_set_id"])
+        self.assert_header_only(self.write(parsed))
